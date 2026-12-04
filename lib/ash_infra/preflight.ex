@@ -112,7 +112,7 @@ defmodule AshInfra.Preflight do
           ]
 
         {:ok, handle} ->
-          case Bucket.validate_config(handle.adapter, handle.config, validate_opts) do
+          case safe_validate_bucket(handle, validate_opts) do
             {:error, reason} ->
               [
                 %Failure{
@@ -129,6 +129,12 @@ defmodule AshInfra.Preflight do
           end
       end
     end)
+  end
+
+  defp safe_validate_bucket(handle, validate_opts) do
+    Bucket.validate_config(handle.adapter, handle.config, validate_opts)
+  rescue
+    e -> {:error, "validator raised #{inspect(e.__struct__)} (details redacted)"}
   end
 
   defp fetch_bucket_handle(stack_module, name) do
@@ -180,7 +186,7 @@ defmodule AshInfra.Preflight do
           ]
 
         {:ok, handle} ->
-          case Email.validate_config(handle.adapter, handle.config, validate_opts) do
+          case safe_validate_email(handle, validate_opts) do
             {:error, reason} ->
               [
                 %Failure{
@@ -197,6 +203,12 @@ defmodule AshInfra.Preflight do
           end
       end
     end)
+  end
+
+  defp safe_validate_email(handle, validate_opts) do
+    Email.validate_config(handle.adapter, handle.config, validate_opts)
+  rescue
+    e -> {:error, "validator raised #{inspect(e.__struct__)} (details redacted)"}
   end
 
   defp fetch_email_handle(stack_module, name) do

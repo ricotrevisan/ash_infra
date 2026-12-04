@@ -164,4 +164,40 @@ defmodule AshInfra.ManifestAndRedactionTest do
       OpenTofu.emit(spec)
     end
   end
+
+  test "catches forbidden secret keys case-insensitively such as Authorization header (S3)" do
+    defmodule UppercaseHeaderIntent do
+      @behaviour AshInfra.Intent
+
+      @impl true
+      def infra_intent(module) do
+        if AshInfra.Stack.Info.stack?(module) do
+          [
+            AshInfra.Requirement.new(:custom, :webhook_headers, %{
+              "headers" => %{
+                "Authorization" => "Bearer SUPER_SECRET_SENTINEL_9f8e7d6c5b4a_DO_NOT_LEAK"
+              }
+            })
+          ]
+        else
+          []
+        end
+      end
+    end
+
+    assert {:error, [err]} = AshInfra.verify(TestApp.Infra, intents: [UppercaseHeaderIntent])
+    assert err.code == :secret_value_leak
+    assert err.details.path == "headers.Authorization"
+    refute err.message =~ @sentinel
+
+    spec = AshInfra.spec(TestApp.Infra, intents: [UppercaseHeaderIntent])
+
+    assert_raise ArgumentError, ~r/headers\.Authorization/, fn ->
+      Manifest.to_json(spec)
+    end
+
+    assert_raise ArgumentError, ~r/headers\.Authorization/, fn ->
+      OpenTofu.emit(spec)
+    end
+  end
 end

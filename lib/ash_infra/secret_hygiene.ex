@@ -73,7 +73,7 @@ defmodule AshInfra.SecretHygiene do
       next_path = path ++ [key_str]
 
       acc =
-        if MapSet.member?(@forbidden_keys, key_str) do
+        if MapSet.member?(@forbidden_keys, String.downcase(key_str)) do
           [format_path(next_path) | acc]
         else
           acc
@@ -90,7 +90,7 @@ defmodule AshInfra.SecretHygiene do
         next_path = path ++ [key_str]
 
         acc =
-          if MapSet.member?(@forbidden_keys, key_str) do
+          if MapSet.member?(@forbidden_keys, String.downcase(key_str)) do
             [format_path(next_path) | acc]
           else
             acc

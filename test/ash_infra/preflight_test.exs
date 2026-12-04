@@ -261,4 +261,56 @@ defmodule AshInfra.PreflightTest do
     assert_receive {:delivered, %AshInfra.Email.CloudflareHTTPS.Request{url: url}}
     assert url =~ "/accounts/acct_adapter_env/email/sending/send"
   end
+
+  test "preflight catches and redacts exceptions raised inside adapter validate_config/2 (S13)" do
+    defmodule RaisingBucketAdapter do
+      @behaviour AshInfra.Bucket
+      @impl true
+      def put(_, _, _, _), do: :ok
+      @impl true
+      def get(_, _), do: {:error, :not_found}
+      @impl true
+      def delete(_, _), do: :ok
+      @impl true
+      def list(_, _), do: {:ok, []}
+      @impl true
+      def validate_config(cfg, _opts) do
+        raise ArgumentError, "invalid bucket secret: #{cfg.sentinel}"
+      end
+    end
+
+    defmodule RaisingEmailAdapter do
+      @behaviour AshInfra.Email
+      @impl true
+      def deliver(_, _), do: {:ok, :sent}
+      @impl true
+      def validate_config(cfg, _opts) do
+        raise ArgumentError, "invalid email secret: #{cfg.sentinel}"
+      end
+    end
+
+    sentinel = "VALIDATOR_SECRET_SENTINEL_776655"
+
+    Application.put_env(:ash_infra, TestApp.Infra,
+      stage: :prod,
+      buckets: %{uploads: {RaisingBucketAdapter, %{sentinel: sentinel}}},
+      emails: %{mail: {RaisingEmailAdapter, %{sentinel: sentinel}}}
+    )
+
+    env = %{
+      "DATABASE_URL" => "postgres://localhost/db",
+      "STRIPE_SECRET_KEY" => "sk_test_123"
+    }
+
+    assert {:error, failures} =
+             AshInfra.preflight(TestApp.Infra, env_fetcher: &Map.get(env, &1))
+
+    assert length(failures) == 2
+    assert Enum.sort(Enum.map(failures, & &1.kind)) == [:bucket, :email]
+
+    Enum.each(failures, fn failure ->
+      refute failure.message =~ sentinel
+      assert failure.message =~ "validator raised ArgumentError (details redacted)"
+    end)
+  end
 end

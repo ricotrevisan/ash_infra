@@ -133,7 +133,7 @@ releases: [
 # config/runtime.exs
 config :ash_infra, MyApp.Infra,
   emails: %{
-    mail: {AshInfra.Email.CloudflareHTTPS, %{http_client: &MyApp.HTTP.send/1}}
+    mail: [http_client: &MyApp.HTTP.send/1]
   }
 ```
 

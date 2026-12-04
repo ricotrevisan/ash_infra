@@ -163,6 +163,35 @@ defmodule AshInfra.ConfigProviderTest do
              stack_cfg[:emails][:mail]
   end
 
+  test "merges options-only [http_client: ...] into stage-selected adapter without overriding :test (S14)" do
+    custom_http_client = fn _req -> {:ok, %{status: 200}} end
+
+    existing_config = [
+      ash_infra: [
+        {TestApp.Infra, [emails: %{mail: [http_client: custom_http_client]}]}
+      ]
+    ]
+
+    # :test keeps Email.Memory while preserving :http_client option
+    test_opts =
+      ConfigProvider.init(stack: TestApp.Infra, stage: :test, env_fetcher: fn _ -> nil end)
+
+    test_stack =
+      ConfigProvider.load(existing_config, test_opts) |> get_in([:ash_infra, TestApp.Infra])
+
+    assert {EmailMemory, %{http_client: ^custom_http_client}} = test_stack[:emails][:mail]
+
+    # :prod keeps CloudflareHTTPS while preserving :http_client option
+    prod_opts =
+      ConfigProvider.init(stack: TestApp.Infra, stage: :prod, env_fetcher: fn _ -> nil end)
+
+    prod_stack =
+      ConfigProvider.load(existing_config, prod_opts) |> get_in([:ash_infra, TestApp.Infra])
+
+    assert {CloudflareHTTPS, %{domain: "mail.example.com", http_client: ^custom_http_client}} =
+             prod_stack[:emails][:mail]
+  end
+
   test "rejects invalid stage values" do
     opts = ConfigProvider.init(stack: TestApp.Infra, stage: "bogus", env_fetcher: fn _ -> nil end)
 
