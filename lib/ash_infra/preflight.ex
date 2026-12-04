@@ -41,10 +41,10 @@ defmodule AshInfra.Preflight do
   @spec run(module(), keyword()) :: :ok | {:error, [Failure.t()]}
   def run(stack_module, opts \\ []) when is_atom(stack_module) do
     spec = Spec.build(stack_module, Keyword.take(opts, [:intents, :extra_resources]))
-    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+    env_fetcher = resolve_env_fetcher(stack_module, opts)
 
     failures =
-      check_secrets(spec, env_fetcher) ++
+      check_secrets(stack_module, spec, opts) ++
         check_buckets(stack_module, spec, env_fetcher, Keyword.get(opts, :bucket_probe)) ++
         check_emails(stack_module, spec, env_fetcher, Keyword.get(opts, :email_probe)) ++
         check_postgres(spec, env_fetcher, Keyword.get(opts, :db_probe))
@@ -66,17 +66,24 @@ defmodule AshInfra.Preflight do
     end
   end
 
-  defp check_secrets(%Spec{secrets: secrets}, env_fetcher) do
+  defp check_secrets(stack_module, %Spec{secrets: secrets} = spec, opts) do
+    secret_opts =
+      if Keyword.has_key?(opts, :env_fetcher) do
+        [spec: spec, env_fetcher: Keyword.fetch!(opts, :env_fetcher)]
+      else
+        [spec: spec]
+      end
+
     secrets
     |> Enum.filter(fn %Requirement{attributes: attrs} -> Map.get(attrs, :required, true) end)
     |> Enum.flat_map(fn %Requirement{name: name, attributes: attrs, sources: sources} ->
       env_name = Map.get(attrs, :env) || name |> Atom.to_string() |> String.upcase()
 
-      case env_fetcher.(env_name) do
-        val when is_binary(val) and byte_size(val) > 0 ->
+      case Runtime.secret(stack_module, name, secret_opts) do
+        {:ok, _val} ->
           []
 
-        _ ->
+        {:error, _secret_error} ->
           [
             %Failure{
               kind: :secret,
@@ -88,6 +95,25 @@ defmodule AshInfra.Preflight do
           ]
       end
     end)
+  end
+
+  defp resolve_env_fetcher(stack_module, opts) do
+    case Keyword.get(opts, :env_fetcher) do
+      fun when is_function(fun, 1) ->
+        fun
+
+      _ ->
+        cfg = Runtime.stack_config(stack_module)
+
+        fetcher =
+          cond do
+            is_map(cfg) -> Map.get(cfg, :secret_fetcher) || Map.get(cfg, :env_fetcher)
+            is_list(cfg) -> Keyword.get(cfg, :secret_fetcher) || Keyword.get(cfg, :env_fetcher)
+            true -> nil
+          end
+
+        if is_function(fetcher, 1), do: fetcher, else: &System.get_env/1
+    end
   end
 
   defp check_buckets(stack_module, %Spec{buckets: buckets}, env_fetcher, bucket_probe) do
@@ -256,6 +282,40 @@ defmodule AshInfra.Preflight do
     " (required by #{Enum.map_join(sources, ", ", &Provenance.format/1)})"
   end
 
-  defp format_reason(reason) when is_binary(reason), do: reason
-  defp format_reason(reason), do: inspect(reason)
+  @safe_probe_atoms [
+    :econnrefused,
+    :econnreset,
+    :ehostunreach,
+    :enetunreach,
+    :enoent,
+    :eacces,
+    :etimedout,
+    :timeout,
+    :nxdomain,
+    :closed,
+    :unauthorized,
+    :forbidden,
+    :not_found,
+    :service_unavailable,
+    :unreachable,
+    :invalid_credentials,
+    :connection_failed
+  ]
+
+  defp format_reason(atom) when atom in @safe_probe_atoms, do: Atom.to_string(atom)
+
+  defp format_reason({:http_status, status}) when is_integer(status),
+    do: "HTTP status #{status}"
+
+  defp format_reason(%{status: status}) when is_integer(status),
+    do: "HTTP status #{status}"
+
+  defp format_reason(%{__exception__: true, __struct__: mod}),
+    do: "#{inspect(mod)} (details redacted)"
+
+  defp format_reason({atom, _detail}) when atom in @safe_probe_atoms,
+    do: "#{atom} (details redacted)"
+
+  defp format_reason(_other),
+    do: "probe error (details redacted)"
 end

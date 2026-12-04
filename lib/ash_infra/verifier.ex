@@ -10,22 +10,18 @@ defmodule AshInfra.Verifier do
   3. No secret values or forbidden secret-value keys leak into the derived `AshInfra.Spec`.
   """
 
-  alias AshInfra.{EnvSchema, Error, Provenance, Requirement, Spec, VerificationError}
+  alias AshInfra.{
+    EnvSchema,
+    Error,
+    Provenance,
+    Requirement,
+    SecretHygiene,
+    Spec,
+    VerificationError
+  }
+
   alias AshInfra.Resource.Info, as: ResourceInfo
   alias AshInfra.Stack.Info, as: StackInfo
-
-  @forbidden_attr_keys MapSet.new([
-                         :value,
-                         "value",
-                         :secret_value,
-                         "secret_value",
-                         :password,
-                         "password",
-                         :token,
-                         "token",
-                         :api_key,
-                         "api_key"
-                       ])
 
   @doc """
   Verifies `stack_module` and returns `:ok` or `{:error, [%AshInfra.Error{}]}`.
@@ -222,17 +218,17 @@ defmodule AshInfra.Verifier do
                             sources: sources
                           } ->
         attrs
-        |> Map.keys()
-        |> Enum.filter(&MapSet.member?(@forbidden_attr_keys, &1))
-        |> Enum.map(fn bad_key ->
+        |> SecretHygiene.forbidden_key_paths()
+        |> Enum.map(fn bad_path ->
           %Error{
             code: :secret_value_leak,
             kind: kind,
             name: name,
             stack: stack,
             message:
-              "Requirement #{kind}:#{name} contains forbidden secret-value attribute key #{inspect(bad_key)}",
-            sources: sources
+              "Requirement #{kind}:#{name} contains forbidden secret-value attribute key at #{inspect(bad_path)}",
+            sources: sources,
+            details: %{path: bad_path}
           }
         end)
       end)

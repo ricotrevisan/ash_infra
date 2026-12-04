@@ -74,4 +74,61 @@ defmodule AshInfra.SpecAndIntentTest do
     assert report =~ "pg_trgm"
     assert report =~ "STRIPE_SECRET_KEY"
   end
+
+  test "preserves explicit database: targets on requires_postgres_extension even when another postgres DB is declared first (S5)" do
+    code = """
+    defmodule AshInfra.MultiDbDomain do
+      use Ash.Domain, validate_config_inclusion?: false
+
+      resources do
+        resource AshInfra.MultiDbResource
+      end
+    end
+
+    defmodule AshInfra.MultiDbResource do
+      use Ash.Resource,
+        domain: AshInfra.MultiDbDomain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [AshInfra.Resource]
+
+      attributes do
+        uuid_primary_key :id
+        attribute :email, :ci_string, public?: true
+      end
+
+      infra do
+        requires_postgres_extension :pg_trgm, database: :db
+        requires_postgres_extension :hstore
+      end
+    end
+
+    defmodule AshInfra.MultiDbStack do
+      use AshInfra.Stack
+
+      app :web do
+        domains [AshInfra.MultiDbDomain]
+      end
+
+      postgres :analytics do
+        version "16"
+      end
+
+      postgres :db do
+        version "16"
+      end
+    end
+    """
+
+    Code.compile_string(code)
+
+    spec = AshInfra.spec(AshInfra.MultiDbStack)
+
+    analytics_pg = Spec.get(spec, :postgres, :analytics)
+    db_pg = Spec.get(spec, :postgres, :db)
+
+    # Untargeted requirements (:citext from :ci_string, :hstore without database:) go to primary (:analytics)
+    assert analytics_pg.attributes.extensions == [:citext, :hstore]
+    # Explicitly targeted requirement (`database: :db`) stays on :db
+    assert db_pg.attributes.extensions == [:pg_trgm]
+  end
 end

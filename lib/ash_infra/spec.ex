@@ -201,8 +201,11 @@ defmodule AshInfra.Spec do
     end
   end
 
-  defp normalize_resource_req(%Requirement{kind: :postgres, name: :db} = req, primary_pg_name) do
-    %{req | name: primary_pg_name}
+  defp normalize_resource_req(
+         %Requirement{kind: :postgres, attributes: %{__default_database__: true} = attrs} = req,
+         primary_pg_name
+       ) do
+    %{req | name: primary_pg_name, attributes: Map.delete(attrs, :__default_database__)}
   end
 
   defp normalize_resource_req(req, _primary_pg_name), do: req

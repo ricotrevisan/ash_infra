@@ -85,6 +85,49 @@ defmodule AshInfra.ConfigProviderTest do
     assert {S3Config, %{force_path_style: true}} = rustfs_stack[:buckets][:uploads]
   end
 
+  test "preserves explicit runtime.exs bindings and adapter options when deep-merging defaults (S1)" do
+    custom_transport = fn _cfg, _op, _args -> :ok end
+    custom_http_client = fn _req -> {:ok, %{status: 200}} end
+    custom_secret_fetcher = fn _key -> "from_vault" end
+
+    existing_config = [
+      ash_infra: [
+        {TestApp.Infra,
+         [
+           secret_fetcher: custom_secret_fetcher,
+           buckets: %{
+             uploads: {S3Config, %{transport: custom_transport}}
+           },
+           emails: %{
+             mail: {CloudflareHTTPS, %{http_client: custom_http_client}}
+           }
+         ]}
+      ]
+    ]
+
+    prod_env = %{
+      "ASH_INFRA_STAGE" => "prod",
+      "ASH_INFRA_BUCKET_UPLOADS" => "myapp-prod-uploads"
+    }
+
+    opts = ConfigProvider.init(stack: TestApp.Infra, env_fetcher: &Map.get(prod_env, &1))
+    merged = ConfigProvider.load(existing_config, opts)
+    stack_cfg = get_in(merged, [:ash_infra, TestApp.Infra])
+
+    assert stack_cfg[:secret_fetcher] == custom_secret_fetcher
+
+    assert {S3Config,
+            %{
+              bucket: "myapp-prod-uploads",
+              transport: ^custom_transport,
+              endpoint_env: "S3_ENDPOINT"
+            }} =
+             stack_cfg[:buckets][:uploads]
+
+    assert {CloudflareHTTPS, %{domain: "mail.example.com", http_client: ^custom_http_client}} =
+             stack_cfg[:emails][:mail]
+  end
+
   test "rejects invalid stage values" do
     opts = ConfigProvider.init(stack: TestApp.Infra, stage: "bogus", env_fetcher: fn _ -> nil end)
 

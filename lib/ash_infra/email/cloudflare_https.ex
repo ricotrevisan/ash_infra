@@ -77,7 +77,10 @@ defmodule AshInfra.Email.CloudflareHTTPS do
           fun.(request)
 
         nil ->
-          {:ok, request}
+          {:error, :http_client_not_configured}
+
+        _other ->
+          {:error, :invalid_http_client}
       end
     end
   end
@@ -87,9 +90,12 @@ defmodule AshInfra.Email.CloudflareHTTPS do
     cfg = normalize(config)
     env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
 
-    case resolve_runtime(cfg, env_fetcher) do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, reason}
+    with {:ok, _} <- resolve_runtime(cfg, env_fetcher) do
+      if is_function(Map.get(cfg, :http_client), 1) do
+        :ok
+      else
+        {:error, "CloudflareHTTPS email adapter requires an :http_client function (arity 1)"}
+      end
     end
   end
 

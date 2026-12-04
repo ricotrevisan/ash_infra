@@ -106,8 +106,7 @@ defmodule AshInfra.Resource do
       ],
       database: [
         type: :atom,
-        default: :db,
-        doc: "Logical postgres database capability name."
+        doc: "Logical postgres database capability name (defaults to stack's primary database)."
       ],
       reason: [
         type: :string,

@@ -102,7 +102,6 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
 
           postgres :db do
             version "16"
-            extensions [:citext, :"uuid-ossp"]
           end
           """
         else
@@ -110,35 +109,15 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
         end
 
       secrets_block =
-        cond do
-          has_env_schema? and has_postgres? ->
-            """
+        if has_env_schema? do
+          """
 
-            secrets do
-              schema_path ".env.schema"
-              required [:database_url]
-            end
-            """
-
-          has_env_schema? ->
-            """
-
-            secrets do
-              schema_path ".env.schema"
-              required []
-            end
-            """
-
-          has_postgres? ->
-            """
-
-            secrets do
-              required [:database_url]
-            end
-            """
-
-          true ->
-            ""
+          secrets do
+            schema_path ".env.schema"
+          end
+          """
+        else
+          ""
         end
 
       """

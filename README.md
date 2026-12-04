@@ -20,7 +20,7 @@ AshInfra is **not** a Terraform/OpenTofu replacement and never stores or reconci
 - **`AshInfra.Manifest` (`mix ash_infra.emit`)**: emits a deterministic, sorted, zero-secret JSON manifest (`ash_infra.json`, `schema_version: 1`).
 
 ### Layer 2 — Thin Consumers (v0.1)
-- **`AshInfra.Consumers.Local` (`mix ash_infra.local.env`)**: generates collision-free Postgres database names, S3/RustFS bucket names, ports, and HTTPS URL env vars per git worktree or `MIX_TEST_PARTITION`.
+- **`AshInfra.Consumers.Local` (`mix ash_infra.local.env`)**: generates isolated Postgres database names, S3/RustFS bucket names, a deterministic default port (overridable via `--port`), and HTTPS URL env vars per git worktree or `MIX_TEST_PARTITION`.
 - **`AshInfra.Consumers.OpenTofu` (`mix ash_infra.emit --format opentofu`)**: emits clean, deterministic, zero-state HCL (`variables.tf`, `main.tf`, `outputs.tf`, `ash_infra.auto.tfvars.json`) keeping operational choices (sizing, HA, region, VPC) as explicit variables.
 
 ## Quick Start
@@ -130,11 +130,16 @@ releases: [
 ]
 ```
 
-And run `AshInfra.preflight!/2` during application boot:
+And run `AshInfra.preflight!/2` during application boot with a live probe against PostgreSQL's `pg_extension` catalog:
 
 ```elixir
 AshInfra.preflight!(MyApp.Infra,
-  db_probe: fn _pg -> {:ok, %{extensions: MyApp.Repo.installed_extensions()}} end
+  db_probe: fn _pg ->
+    case Ecto.Adapters.SQL.query(MyApp.Repo, "SELECT extname FROM pg_extension", []) do
+      {:ok, %{rows: rows}} -> {:ok, %{extensions: Enum.map(rows, &hd/1)}}
+      {:error, _reason} -> {:error, :connection_failed}
+    end
+  end
 )
 ```
 
@@ -160,7 +165,7 @@ config :my_app, ash_infra_stacks: [MyApp.Infra]
 | `mix ash_infra.inspect` | Print a human-readable explainable report of all requirements and provenance |
 | `mix ash_infra.emit` | Emit deterministic, zero-secret `ash_infra.json` |
 | `mix ash_infra.emit --format opentofu --out infra/generated` | Emit zero-state OpenTofu `.tf` + `ash_infra.auto.tfvars.json` files |
-| `mix ash_infra.local.env --namespace feat-billing` | Print collision-free shell `export` (or `--format dotenv`) vars for worktrees / CI |
+| `mix ash_infra.local.env --namespace feat-billing [--port 4040]` | Print isolated shell `export` (or `--format dotenv`) vars with deterministic default port for worktrees / CI |
 
 Pass `--stack MyApp.Infra` to any command to target a specific stack explicitly.
 

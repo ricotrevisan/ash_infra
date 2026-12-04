@@ -121,9 +121,10 @@ defmodule AshInfra.MixTasksTest do
 
     env_out =
       capture_io(fn ->
-        Mix.Task.rerun("ash_infra.local.env", ["--namespace", "wt-auto"])
+        Mix.Task.rerun("ash_infra.local.env", ["--namespace", "wt-auto", "--port", "4040"])
       end)
 
     assert env_out =~ "export DATABASE_URL="
+    assert env_out =~ ~s(export PORT="4040")
   end
 end

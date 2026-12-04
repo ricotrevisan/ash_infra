@@ -8,9 +8,7 @@ defmodule AshInfra.Manifest do
   output across BEAM/OTP runs.
   """
 
-  alias AshInfra.{Provenance, Requirement, Spec}
-
-  @forbidden_keys MapSet.new(["value", "secret_value", "password", "token", "api_key"])
+  alias AshInfra.{Provenance, Requirement, SecretHygiene, Spec}
 
   @doc """
   Converts an `AshInfra.Spec` (or `AshInfra.Stack` module) into a canonically
@@ -24,6 +22,8 @@ defmodule AshInfra.Manifest do
   end
 
   def from_spec(%Spec{} = spec, _opts) do
+    :ok = SecretHygiene.assert_clean!(spec)
+
     ordered([
       {"app", atom_to_string_or_nil(spec.app)},
       {"buckets", Enum.map(spec.buckets, &requirement_to_ordered/1)},
@@ -91,9 +91,6 @@ defmodule AshInfra.Manifest do
 
   defp sanitize_attributes(attrs) when is_map(attrs) do
     attrs
-    |> Enum.reject(fn {k, _v} ->
-      MapSet.member?(@forbidden_keys, to_string(k))
-    end)
     |> Enum.map(fn {k, v} -> {to_string(k), canonical_value(v)} end)
     |> Enum.sort_by(&elem(&1, 0))
     |> ordered()

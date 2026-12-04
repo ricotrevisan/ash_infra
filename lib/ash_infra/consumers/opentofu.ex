@@ -13,7 +13,7 @@ defmodule AshInfra.Consumers.OpenTofu do
   AshInfra never creates or manages `.tfstate` files.
   """
 
-  alias AshInfra.{Manifest, Provenance, Requirement, Spec}
+  alias AshInfra.{Manifest, Provenance, Requirement, SecretHygiene, Spec}
 
   @doc """
   Emits deterministic OpenTofu files as a `%{filename => content}` map.
@@ -31,6 +31,8 @@ defmodule AshInfra.Consumers.OpenTofu do
         %Spec{} = s -> s
         mod when is_atom(mod) -> Spec.build(mod, opts)
       end
+
+    :ok = SecretHygiene.assert_clean!(spec)
 
     %{
       "variables.tf" => render_variables_tf(spec),
@@ -152,17 +154,64 @@ defmodule AshInfra.Consumers.OpenTofu do
     # Zero secret values are emitted here; secrets remain referenced by env var name only.
     """
 
+    providers_block = render_required_providers(spec)
     locals_block = render_locals(spec)
     bucket_blocks = Enum.map(spec.buckets, &render_bucket_block/1)
     postgres_blocks = Enum.map(spec.postgres, &render_postgres_block/1)
     email_blocks = Enum.map(spec.emails, &render_email_block/1)
 
-    ([header, locals_block] ++ bucket_blocks ++ postgres_blocks ++ email_blocks)
+    ([header, providers_block, locals_block] ++ bucket_blocks ++ postgres_blocks ++ email_blocks)
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
     |> String.trim_trailing()
     |> Kernel.<>("\n")
   end
+
+  defp render_required_providers(%Spec{} = spec) do
+    uses_cloudflare? = spec.buckets != [] or spec.emails != []
+
+    uses_postgresql? =
+      Enum.any?(spec.postgres, fn %Requirement{attributes: attrs} ->
+        Map.get(attrs, :extensions, []) != []
+      end)
+
+    provider_blocks =
+      []
+      |> maybe_append_provider(
+        uses_cloudflare?,
+        """
+            cloudflare = {
+              source  = "cloudflare/cloudflare"
+              version = "~> 5.0"
+            }
+        """
+      )
+      |> maybe_append_provider(
+        uses_postgresql?,
+        """
+            postgresql = {
+              source  = "cyrilgdn/postgresql"
+              version = "~> 1.25"
+            }
+        """
+      )
+
+    case provider_blocks do
+      [] ->
+        ""
+
+      blocks ->
+        """
+        terraform {
+          required_providers {
+        #{Enum.join(blocks, "\n")}  }
+        }
+        """
+    end
+  end
+
+  defp maybe_append_provider(list, false, _block), do: list
+  defp maybe_append_provider(list, true, block), do: list ++ [block]
 
   defp render_locals(%Spec{} = spec) do
     secret_env_names =
@@ -279,13 +328,13 @@ defmodule AshInfra.Consumers.OpenTofu do
 
     """
     #{provenance_comments}
-    # Cloudflare Email Sending stub (transport: #{transport}, port 443 HTTPS)
-    resource "cloudflare_record" #{hcl_string("email_spf_" <> tf_id)} {
+    # Cloudflare Email Sending DNS stub (Cloudflare provider v5; transport: #{transport}, port 443 HTTPS)
+    resource "cloudflare_dns_record" #{hcl_string("email_spf_" <> tf_id)} {
       zone_id = var.cloudflare_zone_id
       name    = #{hcl_string(domain)}
       type    = "TXT"
-      content = "v=spf1 include:_spf.mx.cloudflare.net ~all"
       ttl     = 300
+      content = "v=spf1 include:_spf.mx.cloudflare.net ~all"
     }
     """
   end

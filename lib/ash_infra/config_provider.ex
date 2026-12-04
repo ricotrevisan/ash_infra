@@ -55,15 +55,88 @@ defmodule AshInfra.ConfigProvider do
     env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
     stage = resolve_stage(opts, env_fetcher)
     stacks = Keyword.fetch!(opts, :stacks)
+    existing_ash_infra = Keyword.get(config, :ash_infra, [])
 
     stack_entries =
       Enum.map(stacks, fn stack_mod ->
         spec = Spec.build(stack_mod)
-        {stack_mod, build_stack_runtime_config(spec, stage, opts, env_fetcher)}
+        defaults = build_stack_runtime_config(spec, stage, opts, env_fetcher)
+        existing = Keyword.get(existing_ash_infra, stack_mod)
+        {stack_mod, merge_stack_config(defaults, existing)}
       end)
 
     Config.Reader.merge(config, ash_infra: stack_entries)
   end
+
+  defp merge_stack_config(defaults, nil), do: defaults
+
+  defp merge_stack_config(defaults, existing) do
+    existing_kw = normalize_kw(existing)
+
+    merged_buckets =
+      merge_capability_bindings(
+        Keyword.get(defaults, :buckets, %{}),
+        Keyword.get(existing_kw, :buckets, %{})
+      )
+
+    merged_emails =
+      merge_capability_bindings(
+        Keyword.get(defaults, :emails, %{}),
+        Keyword.get(existing_kw, :emails, %{})
+      )
+
+    defaults
+    |> Keyword.merge(existing_kw)
+    |> Keyword.put(:buckets, merged_buckets)
+    |> Keyword.put(:emails, merged_emails)
+  end
+
+  defp merge_capability_bindings(default_map, existing_bindings) do
+    existing_map = normalize_map(existing_bindings)
+
+    Map.merge(default_map, existing_map, fn _name, default_binding, existing_binding ->
+      merge_single_binding(default_binding, existing_binding)
+    end)
+  end
+
+  defp merge_single_binding(default_binding, existing_binding) do
+    {default_adapter, default_opts} = unpack_binding(default_binding)
+    {existing_adapter, existing_opts} = unpack_binding(existing_binding)
+
+    cond do
+      is_nil(existing_adapter) ->
+        {default_adapter, Map.merge(default_opts, existing_opts)}
+
+      existing_adapter == default_adapter ->
+        {existing_adapter, Map.merge(default_opts, existing_opts)}
+
+      true ->
+        {existing_adapter, existing_opts}
+    end
+  end
+
+  defp unpack_binding({adapter, cfg}) when is_atom(adapter),
+    do: {adapter, normalize_map(cfg)}
+
+  defp unpack_binding(adapter) when is_atom(adapter),
+    do: {adapter, %{}}
+
+  defp unpack_binding(opts) when is_list(opts) do
+    {adapter, rest} = Keyword.pop(opts, :adapter)
+    {adapter, normalize_map(rest)}
+  end
+
+  defp unpack_binding(map) when is_map(map) do
+    {adapter, rest} = Map.pop(map, :adapter)
+    {adapter, rest}
+  end
+
+  defp normalize_kw(kw) when is_list(kw), do: kw
+  defp normalize_kw(map) when is_map(map), do: Map.to_list(map)
+
+  defp normalize_map(nil), do: %{}
+  defp normalize_map(map) when is_map(map), do: map
+  defp normalize_map(kw) when is_list(kw), do: Map.new(kw)
 
   @doc """
   Computes the runtime configuration keyword list for a single `AshInfra.Spec` and `stage`.

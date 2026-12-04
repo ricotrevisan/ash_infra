@@ -58,7 +58,8 @@ defmodule AshInfra.Intent.AshExtensions do
         :db,
         %{
           extensions: [:citext],
-          extension_sources: %{citext: [provenance]}
+          extension_sources: %{citext: [provenance]},
+          __default_database__: true
         },
         [provenance]
       )
@@ -79,7 +80,7 @@ defmodule AshInfra.Intent.AshExtensions do
           Requirement.new(
             :postgres,
             :db,
-            %{multitenancy: [:context]},
+            %{multitenancy: [:context], __default_database__: true},
             [provenance]
           )
         ]
@@ -116,7 +117,7 @@ defmodule AshInfra.Intent.AshExtensions do
         end)
 
       attrs =
-        %{extensions: extensions, extension_sources: ext_sources}
+        %{extensions: extensions, extension_sources: ext_sources, __default_database__: true}
         |> maybe_put(:repo, repo)
 
       [Requirement.new(:postgres, :db, attrs, [base_provenance])]
@@ -187,7 +188,7 @@ defmodule AshInfra.Intent.AshExtensions do
 
       [
         Requirement.new(:worker, :oban, %{engine: :oban}, [provenance]),
-        Requirement.new(:postgres, :db, %{}, [provenance])
+        Requirement.new(:postgres, :db, %{__default_database__: true}, [provenance])
       ]
     else
       []

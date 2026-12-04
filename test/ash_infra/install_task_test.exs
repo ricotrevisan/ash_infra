@@ -99,12 +99,10 @@ defmodule AshInfra.InstallTaskTest do
 
         postgres :db do
           version("16")
-          extensions([:citext, :"uuid-ossp"])
         end
 
         secrets do
           schema_path(".env.schema")
-          required([:database_url])
         end
 
         # Declare additional capability contracts here, then reference them by atom
@@ -191,11 +189,6 @@ defmodule AshInfra.InstallTaskTest do
 
         postgres :db do
           version("16")
-          extensions([:citext, :"uuid-ossp"])
-        end
-
-        secrets do
-          required([:database_url])
         end
 
         # Declare additional capability contracts here, then reference them by atom

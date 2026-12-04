@@ -165,6 +165,17 @@ defmodule AshInfra.RuntimeParityTest do
 
     assert req.payload["from"] == "billing@mail.example.com"
     assert req.payload["to"] == ["bob@example.com"]
+
+    # S2: deliver/2 returns error when no :http_client is configured, while build_request/3 works
+    msg = AshInfra.Email.Message.new(to: "bob@example.com", subject: "Hello", text: "World")
+
+    assert {:ok, %CloudflareHTTPS.Request{}} =
+             CloudflareHTTPS.build_request(%{domain: "mail.example.com"}, msg,
+               env_fetcher: fetcher
+             )
+
+    assert {:error, :http_client_not_configured} =
+             CloudflareHTTPS.deliver(%{domain: "mail.example.com", env_fetcher: fetcher}, msg)
   end
 
   test "AshInfra.secret!/3 raises provenance-aware AshInfra.SecretError when missing" do

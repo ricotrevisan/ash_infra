@@ -82,4 +82,49 @@ defmodule AshInfra.ManifestAndRedactionTest do
 
     refute String.contains?(inspect(req), @sentinel)
   end
+
+  test "recursively catches and rejects forbidden secret keys in nested maps and list maps (S3)" do
+    defmodule NestedSecretIntent do
+      @behaviour AshInfra.Intent
+
+      @impl true
+      def infra_intent(module) do
+        if AshInfra.Stack.Info.stack?(module) do
+          [
+            AshInfra.Requirement.new(:custom, :webhook, %{
+              nested: %{token: "SUPER_SECRET_SENTINEL_9f8e7d6c5b4a_DO_NOT_LEAK"},
+              targets: [%{api_key: "SUPER_SECRET_SENTINEL_9f8e7d6c5b4a_DO_NOT_LEAK"}]
+            })
+          ]
+        else
+          []
+        end
+      end
+    end
+
+    assert {:error, errors} = AshInfra.verify(TestApp.Infra, intents: [NestedSecretIntent])
+    paths = Enum.map(errors, & &1.details.path) |> Enum.sort()
+    assert paths == ["nested.token", "targets[0].api_key"]
+
+    Enum.each(errors, fn err ->
+      assert err.code == :secret_value_leak
+      refute err.message =~ @sentinel
+    end)
+
+    spec = AshInfra.spec(TestApp.Infra, intents: [NestedSecretIntent])
+
+    manifest_err =
+      assert_raise ArgumentError, ~r/nested\.token/, fn ->
+        Manifest.to_json(spec)
+      end
+
+    refute Exception.message(manifest_err) =~ @sentinel
+
+    tf_err =
+      assert_raise ArgumentError, ~r/targets\[0\]\.api_key/, fn ->
+        OpenTofu.emit(spec)
+      end
+
+    refute Exception.message(tf_err) =~ @sentinel
+  end
 end

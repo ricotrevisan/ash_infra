@@ -3,12 +3,13 @@ defmodule Mix.Tasks.AshInfra.Local.Env do
 
   @moduledoc """
   Consumes an `AshInfra.Spec` plus a `--namespace` slug (e.g. git worktree or CI job)
-  and prints collision-free Postgres DB names, S3/RustFS bucket names, ports, and
-  HTTPS URL env vars.
+  and prints isolated Postgres DB names, S3/RustFS bucket names, a deterministic
+  default port (overridable via `--port`), and HTTPS URL env vars.
 
   ## Usage
 
       mix ash_infra.local.env --stack MyApp.Infra --namespace feat-billing
+      mix ash_infra.local.env --stack MyApp.Infra --namespace feat-billing --port 4040
       mix ash_infra.local.env --stack MyApp.Infra --namespace ci-main --partition 2 --format dotenv
   """
 
@@ -28,6 +29,7 @@ defmodule Mix.Tasks.AshInfra.Local.Env do
           namespace: :string,
           partition: :string,
           format: :string,
+          port: :integer,
           stage: :string,
           pg_host: :string,
           pg_port: :integer,
@@ -50,7 +52,7 @@ defmodule Mix.Tasks.AshInfra.Local.Env do
 
     local_opts =
       opts
-      |> Keyword.take([:stage, :pg_host, :pg_port, :s3_endpoint, :domain_suffix])
+      |> Keyword.take([:port, :stage, :pg_host, :pg_port, :s3_endpoint, :domain_suffix])
       |> Keyword.put(:namespace, namespace)
       |> Keyword.put(:partition, partition)
 

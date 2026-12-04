@@ -71,14 +71,24 @@ defmodule AshInfra.Intent.Resource do
         reason: ext.reason || "requires_postgres_extension #{inspect(ext.name)}"
       )
 
-    Requirement.new(
-      :postgres,
-      ext.database,
-      %{
-        extensions: [ext.name],
-        extension_sources: %{ext.name => [provenance]}
-      },
-      [provenance]
-    )
+    {db_name, attrs} =
+      case ext.database do
+        nil ->
+          {:db,
+           %{
+             extensions: [ext.name],
+             extension_sources: %{ext.name => [provenance]},
+             __default_database__: true
+           }}
+
+        explicit_db ->
+          {explicit_db,
+           %{
+             extensions: [ext.name],
+             extension_sources: %{ext.name => [provenance]}
+           }}
+      end
+
+    Requirement.new(:postgres, db_name, attrs, [provenance])
   end
 end

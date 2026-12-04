@@ -23,6 +23,6 @@ defmodule AshInfra.Resource.Entities do
 
   defmodule RequiresPostgresExtension do
     @moduledoc "Declares that an Ash resource requires a specific PostgreSQL extension."
-    defstruct [:name, database: :db, reason: nil, __spark_metadata__: nil]
+    defstruct [:name, database: nil, reason: nil, __spark_metadata__: nil]
   end
 end

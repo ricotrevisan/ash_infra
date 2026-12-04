@@ -3,10 +3,11 @@ defmodule AshInfra.Consumers.Local do
   Local / Worktree / CI environment consumer for `AshInfra.Spec`.
 
   Consumes an `AshInfra.Spec` plus a namespace slug (such as a git worktree name
-  or CI job + `MIX_TEST_PARTITION`) to generate collision-free:
-  - PostgreSQL database names & `DATABASE_URL`
-  - S3 / RustFS bucket names & `ASH_INFRA_BUCKET_*` env vars
-  - Deterministic, non-colliding HTTP port offset (`PORT`, `PHX_HOST`, `PHX_URL_SCHEME`, `PHX_URL_PORT`)
+  or CI job + `MIX_TEST_PARTITION`) to generate isolated environment variables:
+  - Collision-resistant PostgreSQL database names & `DATABASE_URL`
+  - Isolated S3 / RustFS bucket names & `ASH_INFRA_BUCKET_*` env vars
+  - Deterministic default HTTP port offset (`PORT`, `PHX_HOST`, `PHX_URL_SCHEME`, `PHX_URL_PORT`),
+    overridable via explicit `:port`
   - Stage and namespace metadata (`ASH_INFRA_STAGE`, `ASH_INFRA_NAMESPACE`)
 
   Solves shared-Postgres and shared-RustFS/S3 parallel worktrees and partitioned CI runs.
@@ -48,6 +49,7 @@ defmodule AshInfra.Consumers.Local do
   - `:s3_endpoint` - default `"http://127.0.0.1:9000"`
   - `:s3_region` - default `"us-east-1"`
   - `:domain_suffix` - default `"localhost"`
+  - `:port` - explicit HTTP port override (`1..65535`); defaults to a deterministic hash offset
   - `:port_base` - default `4100`
   - `:port_span` - default `1800`
   """
@@ -80,9 +82,7 @@ defmodule AshInfra.Consumers.Local do
       Keyword.get(opts, :stage) ||
         if partition, do: "test", else: "dev"
 
-    port_base = Keyword.get(opts, :port_base, @default_port_base)
-    port_span = Keyword.get(opts, :port_span, @default_port_span)
-    port = port_base + :erlang.phash2({spec.stack, full_namespace}, port_span)
+    port = resolve_port(spec.stack, full_namespace, opts)
 
     domain_suffix = Keyword.get(opts, :domain_suffix, "localhost")
     host = "#{slug}.#{domain_suffix}"
@@ -234,6 +234,21 @@ defmodule AshInfra.Consumers.Local do
       |> String.trim_trailing(sep)
 
     trimmed <> suffix
+  end
+
+  defp resolve_port(stack, full_namespace, opts) do
+    case Keyword.get(opts, :port) do
+      nil ->
+        port_base = Keyword.get(opts, :port_base, @default_port_base)
+        port_span = Keyword.get(opts, :port_span, @default_port_span)
+        port_base + :erlang.phash2({stack, full_namespace}, port_span)
+
+      port when is_integer(port) and port >= 1 and port <= 65_535 ->
+        port
+
+      invalid ->
+        raise ArgumentError, "Invalid :port #{inspect(invalid)}; expected an integer in 1..65535"
+    end
   end
 
   defp normalize_partition(nil), do: nil
