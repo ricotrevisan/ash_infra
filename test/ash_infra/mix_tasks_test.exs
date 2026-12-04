@@ -1,0 +1,74 @@
+defmodule AshInfra.MixTasksTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+
+  test "mix ash_infra.check, inspect, emit (json & opentofu), and local.env run cleanly" do
+    tmp_dir =
+      Path.join(System.tmp_dir!(), "ash_infra_tasks_#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(tmp_dir)
+    on_exit(fn -> File.rm_rf!(tmp_dir) end)
+
+    # 1. mix ash_infra.check
+    check_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.check", ["--stack", "TestApp.Infra"])
+      end)
+
+    assert check_out =~ "AshInfra check passed for TestApp.Infra"
+
+    # 2. mix ash_infra.inspect
+    inspect_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.inspect", ["--stack", "TestApp.Infra"])
+      end)
+
+    assert inspect_out =~ "AshInfra Spec (schema v1)"
+    assert inspect_out =~ "TestApp.Billing.Invoice"
+
+    # 3. mix ash_infra.emit --format json
+    json_path = Path.join(tmp_dir, "ash_infra.json")
+
+    capture_io(fn ->
+      Mix.Task.rerun("ash_infra.emit", ["--stack", "TestApp.Infra", "--output", json_path])
+    end)
+
+    assert File.exists?(json_path)
+    assert Jason.decode!(File.read!(json_path))["schema_version"] == 1
+
+    # 4. mix ash_infra.emit --format opentofu
+    tf_dir = Path.join(tmp_dir, "opentofu")
+
+    capture_io(fn ->
+      Mix.Task.rerun("ash_infra.emit", [
+        "--stack",
+        "TestApp.Infra",
+        "--format",
+        "opentofu",
+        "--out",
+        tf_dir
+      ])
+    end)
+
+    assert File.exists?(Path.join(tf_dir, "variables.tf"))
+    assert File.exists?(Path.join(tf_dir, "main.tf"))
+    assert File.exists?(Path.join(tf_dir, "outputs.tf"))
+    assert File.exists?(Path.join(tf_dir, "ash_infra.auto.tfvars.json"))
+
+    # 5. mix ash_infra.local.env
+    env_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.local.env", [
+          "--stack",
+          "TestApp.Infra",
+          "--namespace",
+          "wt-cli-test"
+        ])
+      end)
+
+    assert env_out =~ "export PORT="
+    assert env_out =~ "export DATABASE_URL="
+    assert env_out =~ "export ASH_INFRA_BUCKET_UPLOADS="
+  end
+end

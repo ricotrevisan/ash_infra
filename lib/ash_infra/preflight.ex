@@ -1,0 +1,261 @@
+defmodule AshInfra.Preflight do
+  @moduledoc """
+  Boot-time release preflight checker.
+
+  Verifies that the live runtime environment matches every requirement in the
+  derived `AshInfra.Spec`, reporting Ash-attributed failure messages (identifying
+  which resource/extension required each missing secret, capability, or Postgres
+  extension) while **never** printing secret values.
+  """
+
+  alias AshInfra.{Bucket, Email, PreflightError, Provenance, Requirement, Runtime, Spec}
+
+  defmodule Failure do
+    @moduledoc "A single preflight check failure with Ash provenance."
+
+    @type t :: %__MODULE__{
+            kind: atom(),
+            name: atom() | String.t(),
+            message: String.t(),
+            sources: [Provenance.t()]
+          }
+
+    @enforce_keys [:kind, :name, :message]
+    defstruct [:kind, :name, :message, sources: []]
+  end
+
+  @doc """
+  Runs all boot-time preflight checks for `stack_module`.
+
+  Returns `:ok` or `{:error, [%AshInfra.Preflight.Failure{}]}`.
+
+  ## Options
+
+  - `:env_fetcher` - `(String.t() -> String.t() | nil)`, defaults to `&System.get_env/1`
+  - `:intents` - extra `AshInfra.Intent` modules forwarded to `AshInfra.Spec.build/2`
+  - `:extra_resources` - extra resources forwarded to `AshInfra.Spec.build/2`
+  - `:db_probe` - optional function `fn %AshInfra.Requirement{} -> :ok | {:ok, %{extensions: [...]}} | {:error, reason} end`
+  - `:bucket_probe` - optional function `fn %AshInfra.Requirement{}, %AshInfra.Bucket.Handle{} -> :ok | {:error, reason} end`
+  - `:email_probe` - optional function `fn %AshInfra.Requirement{}, %AshInfra.Email.Handle{} -> :ok | {:error, reason} end`
+  """
+  @spec run(module(), keyword()) :: :ok | {:error, [Failure.t()]}
+  def run(stack_module, opts \\ []) when is_atom(stack_module) do
+    spec = Spec.build(stack_module, Keyword.take(opts, [:intents, :extra_resources]))
+    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+
+    failures =
+      check_secrets(spec, env_fetcher) ++
+        check_buckets(stack_module, spec, env_fetcher, Keyword.get(opts, :bucket_probe)) ++
+        check_emails(stack_module, spec, env_fetcher, Keyword.get(opts, :email_probe)) ++
+        check_postgres(spec, env_fetcher, Keyword.get(opts, :db_probe))
+
+    case failures do
+      [] -> :ok
+      list -> {:error, list}
+    end
+  end
+
+  @doc """
+  Same as `run/2`, raising `AshInfra.PreflightError` if any check fails.
+  """
+  @spec run!(module(), keyword()) :: :ok
+  def run!(stack_module, opts \\ []) do
+    case run(stack_module, opts) do
+      :ok -> :ok
+      {:error, failures} -> raise PreflightError, stack: stack_module, failures: failures
+    end
+  end
+
+  defp check_secrets(%Spec{secrets: secrets}, env_fetcher) do
+    secrets
+    |> Enum.filter(fn %Requirement{attributes: attrs} -> Map.get(attrs, :required, true) end)
+    |> Enum.flat_map(fn %Requirement{name: name, attributes: attrs, sources: sources} ->
+      env_name = Map.get(attrs, :env) || name |> Atom.to_string() |> String.upcase()
+
+      case env_fetcher.(env_name) do
+        val when is_binary(val) and byte_size(val) > 0 ->
+          []
+
+        _ ->
+          [
+            %Failure{
+              kind: :secret,
+              name: name,
+              sources: sources,
+              message:
+                "Missing required secret #{inspect(name)} (env #{inspect(env_name)})#{format_sources(sources)}"
+            }
+          ]
+      end
+    end)
+  end
+
+  defp check_buckets(stack_module, %Spec{buckets: buckets}, env_fetcher, bucket_probe) do
+    Enum.flat_map(buckets, fn %Requirement{name: name, sources: sources} = req ->
+      try do
+        handle = Runtime.bucket(stack_module, name)
+
+        case Bucket.validate_config(handle.adapter, handle.config, env_fetcher: env_fetcher) do
+          {:error, reason} ->
+            [
+              %Failure{
+                kind: :bucket,
+                name: name,
+                sources: sources,
+                message:
+                  "Invalid runtime configuration for bucket #{inspect(name)}: #{reason}#{format_sources(sources)}"
+              }
+            ]
+
+          :ok ->
+            run_bucket_probe(bucket_probe, req, handle)
+        end
+      rescue
+        e in ArgumentError ->
+          [
+            %Failure{
+              kind: :bucket,
+              name: name,
+              sources: sources,
+              message:
+                "Missing runtime binding for bucket #{inspect(name)}: #{Exception.message(e)}#{format_sources(sources)}"
+            }
+          ]
+      end
+    end)
+  end
+
+  defp run_bucket_probe(nil, _req, _handle), do: []
+
+  defp run_bucket_probe(probe, %Requirement{name: name, sources: sources} = req, handle)
+       when is_function(probe, 2) do
+    case probe.(req, handle) do
+      :ok ->
+        []
+
+      {:error, reason} ->
+        [
+          %Failure{
+            kind: :bucket,
+            name: name,
+            sources: sources,
+            message:
+              "Bucket probe failed for #{inspect(name)}: #{format_reason(reason)}#{format_sources(sources)}"
+          }
+        ]
+    end
+  end
+
+  defp check_emails(stack_module, %Spec{emails: emails}, env_fetcher, email_probe) do
+    Enum.flat_map(emails, fn %Requirement{name: name, sources: sources} = req ->
+      try do
+        handle = Runtime.email(stack_module, name)
+
+        case Email.validate_config(handle.adapter, handle.config, env_fetcher: env_fetcher) do
+          {:error, reason} ->
+            [
+              %Failure{
+                kind: :email,
+                name: name,
+                sources: sources,
+                message:
+                  "Invalid runtime configuration for email #{inspect(name)}: #{reason}#{format_sources(sources)}"
+              }
+            ]
+
+          :ok ->
+            run_email_probe(email_probe, req, handle)
+        end
+      rescue
+        e in ArgumentError ->
+          [
+            %Failure{
+              kind: :email,
+              name: name,
+              sources: sources,
+              message:
+                "Missing runtime binding for email #{inspect(name)}: #{Exception.message(e)}#{format_sources(sources)}"
+            }
+          ]
+      end
+    end)
+  end
+
+  defp run_email_probe(nil, _req, _handle), do: []
+
+  defp run_email_probe(probe, %Requirement{name: name, sources: sources} = req, handle)
+       when is_function(probe, 2) do
+    case probe.(req, handle) do
+      :ok ->
+        []
+
+      {:error, reason} ->
+        [
+          %Failure{
+            kind: :email,
+            name: name,
+            sources: sources,
+            message:
+              "Email probe failed for #{inspect(name)}: #{format_reason(reason)}#{format_sources(sources)}"
+          }
+        ]
+    end
+  end
+
+  defp check_postgres(%Spec{postgres: postgres}, _env_fetcher, nil) when is_list(postgres), do: []
+
+  defp check_postgres(%Spec{postgres: postgres}, _env_fetcher, db_probe)
+       when is_function(db_probe, 1) do
+    Enum.flat_map(postgres, fn %Requirement{name: name, attributes: attrs, sources: sources} = req ->
+      case db_probe.(req) do
+        :ok ->
+          []
+
+        {:ok, %{extensions: installed}} when is_list(installed) ->
+          installed_set = MapSet.new(installed, &normalize_ext_atom/1)
+          required_exts = Map.get(attrs, :extensions, [])
+          ext_sources = Map.get(attrs, :extension_sources, %{})
+
+          required_exts
+          |> Enum.reject(&MapSet.member?(installed_set, normalize_ext_atom(&1)))
+          |> Enum.map(fn missing_ext ->
+            provenance = Map.get(ext_sources, missing_ext, sources)
+
+            %Failure{
+              kind: :postgres_extension,
+              name: missing_ext,
+              sources: provenance,
+              message:
+                "Missing Postgres extension #{inspect(missing_ext)}#{format_sources(provenance)}"
+            }
+          end)
+
+        {:ok, _other} ->
+          []
+
+        {:error, reason} ->
+          [
+            %Failure{
+              kind: :postgres,
+              name: name,
+              sources: sources,
+              message:
+                "Postgres probe failed for #{inspect(name)}: #{format_reason(reason)}#{format_sources(sources)}"
+            }
+          ]
+      end
+    end)
+  end
+
+  defp normalize_ext_atom(ext) when is_atom(ext), do: ext
+  defp normalize_ext_atom(ext) when is_binary(ext), do: String.to_atom(ext)
+
+  defp format_sources([]), do: ""
+
+  defp format_sources(sources) do
+    " (required by #{Enum.map_join(sources, ", ", &Provenance.format/1)})"
+  end
+
+  defp format_reason(reason) when is_binary(reason), do: reason
+  defp format_reason(reason), do: inspect(reason)
+end

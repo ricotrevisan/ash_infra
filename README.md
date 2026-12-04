@@ -1,5 +1,188 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# ash_infra
+# AshInfra
 
-Created in [T3 Code](https://t3.codes).
+> **Model your domain, derive the infra requirements.**
+
+AshInfra extends Ash's declarative philosophy one layer down: your Ash domains and resources declare *what infrastructure capabilities they need*, AshInfra derives an explainable `AshInfra.Spec` with full provenance, verifies contracts before deploy, resolves concrete providers purely at runtime (build-once, promote-everywhere), and feeds thin, zero-state consumers.
+
+AshInfra is **not** a Terraform/OpenTofu replacement and never stores or reconciles cloud state files.
+
+## Architecture
+
+### Layer 1 — Core Contract & Runtime
+- **`AshInfra.Stack`** (`Spark.Dsl`): declares application capability contracts (`app`, `postgres`, `bucket`, `email`, `secret`, `secrets`) with zero hardcoded cloud providers and zero secret values.
+- **`AshInfra.Resource`** (`Spark.Dsl.Extension`): lets `Ash.Resource` modules declare `uses_bucket`, `uses_email`, `uses_secret`, and `requires_postgres_extension` **by atom only** — zero compile-time dependency cycles with the stack.
+- **`AshInfra.Intent` & `AshInfra.Spec`**: inverted extension intent protocol that merges stack declarations, resource usage, Ash introspection (`Ash.Type.CiString` -> `:citext`, multitenancy, optional `AshPostgres`/`AshOban`/`AshAuthentication`), and custom `AshInfra.Intent` extensions into an explainable `%AshInfra.Spec{}` with `%AshInfra.Provenance{}` on every requirement.
+- **`AshInfra.Verifier` (`mix ash_infra.check`)**: compile-time Spark verifiers + cross-module contract checks (undeclared buckets/emails/secrets, `.env.schema` key verification for `varlock`, and secret-hygiene checks).
+- **`AshInfra.Runtime` & `AshInfra.ConfigProvider`**: runtime-only bindings (`AshInfra.bucket/2`, `AshInfra.email/2`, `AshInfra.secret!/3`) with a `Config.Provider` for OTP releases promoting across `:preview`, `:staging`, and `:prod` without `MIX_ENV`-baked providers.
+- **`AshInfra.Preflight` (`AshInfra.preflight!/2`)**: boot-time verification of required secrets, runtime adapters, and live probes (`db_probe`, `bucket_probe`, `email_probe`) with Ash-attributed failure messages.
+- **`AshInfra.Manifest` (`mix ash_infra.emit`)**: emits a deterministic, sorted, zero-secret JSON manifest (`ash_infra.json`, `schema_version: 1`).
+
+### Layer 2 — Thin Consumers (v0.1)
+- **`AshInfra.Consumers.Local` (`mix ash_infra.local.env`)**: generates collision-free Postgres database names, S3/RustFS bucket names, ports, and HTTPS URL env vars per git worktree or `MIX_TEST_PARTITION`.
+- **`AshInfra.Consumers.OpenTofu` (`mix ash_infra.emit --format opentofu`)**: emits clean, deterministic, zero-state HCL (`variables.tf`, `main.tf`, `outputs.tf`, `ash_infra.auto.tfvars.json`) keeping operational choices (sizing, HA, region, VPC) as explicit variables.
+
+## Quick Start
+
+### 1. Declare Capability Usage on Ash Resources
+
+Resources only reference capability names as atoms (never referencing `MyApp.Infra`):
+
+```elixir
+defmodule MyApp.Billing.Invoice do
+  use Ash.Resource,
+    domain: MyApp.Billing,
+    extensions: [AshInfra.Resource]
+
+  infra do
+    uses_bucket :uploads, access: [:read, :write]
+    uses_email :mail
+    uses_secret :stripe_secret_key
+  end
+end
+```
+
+### 2. Declare Your Application Stack
+
+```elixir
+defmodule MyApp.Infra do
+  use AshInfra.Stack
+
+  app :web do
+    https true
+    port_env "PORT"
+    domains [MyApp.Accounts, MyApp.Billing]
+  end
+
+  postgres :db do
+    version "16"
+    extensions [:citext, :"uuid-ossp"]
+  end
+
+  bucket :uploads do
+    public false
+    cors true
+  end
+
+  email :mail do
+    domain "mail.example.com"
+    transport :https
+    from "billing@mail.example.com"
+  end
+
+  secret :stripe_secret_key do
+    env "STRIPE_SECRET_KEY"
+    required true
+    source :varlock
+  end
+
+  secrets do
+    schema_path ".env.schema"
+    required [:database_url]
+  end
+end
+```
+
+### 3. Use Capabilities at Runtime
+
+```elixir
+bucket = AshInfra.bucket(MyApp.Infra, :uploads)
+:ok = AshInfra.Bucket.put(bucket, "receipts/inv-1.pdf", pdf_bytes)
+{:ok, bytes} = AshInfra.Bucket.get(bucket, "receipts/inv-1.pdf")
+
+email = AshInfra.email(MyApp.Infra, :mail)
+{:ok, _} = AshInfra.Email.deliver(email, %{
+  to: "customer@example.com",
+  subject: "Your invoice",
+  text: "Attached."
+})
+
+stripe_key = AshInfra.secret!(MyApp.Infra, :stripe_secret_key)
+```
+
+### 4. Boot-Time Release Wiring & Preflight
+
+Configure `AshInfra.ConfigProvider` in your OTP release (`mix.exs`):
+
+```elixir
+releases: [
+  my_app: [
+    config_providers: [
+      {AshInfra.ConfigProvider,
+        stack: MyApp.Infra,
+        stage_env: "ASH_INFRA_STAGE",
+        default_stage: "prod"}
+    ]
+  ]
+]
+```
+
+And run `AshInfra.preflight!/2` during application boot:
+
+```elixir
+AshInfra.preflight!(MyApp.Infra,
+  db_probe: fn _pg -> {:ok, %{extensions: MyApp.Repo.installed_extensions()}} end
+)
+```
+
+If `:citext` is missing on the target database, preflight fails immediately with Ash provenance:
+
+```text
+Missing Postgres extension :citext (required by MyApp.Accounts.User via AshInfra.Intent.AshExtensions (attribute :email uses Ash.Type.CiString), ...)
+```
+
+## Mix CLI Commands
+
+Optionally set a default stack in config:
+
+```elixir
+config :ash_infra, default_stack: MyApp.Infra
+```
+
+| Command | Purpose |
+| --- | --- |
+| `mix ash_infra.check --stack MyApp.Infra` | Verify resource↔stack contracts, `.env.schema` keys, and secret hygiene |
+| `mix ash_infra.inspect --stack MyApp.Infra` | Print a human-readable explainable report of all requirements and provenance |
+| `mix ash_infra.emit --stack MyApp.Infra` | Emit deterministic, zero-secret `ash_infra.json` |
+| `mix ash_infra.emit --stack MyApp.Infra --format opentofu --out infra/generated` | Emit zero-state OpenTofu `.tf` + `ash_infra.auto.tfvars.json` files |
+| `mix ash_infra.local.env --stack MyApp.Infra --namespace feat-billing` | Print collision-free shell `export` (or `--format dotenv`) vars for worktrees / CI |
+
+## Custom `AshInfra.Intent` Extensions
+
+Any Spark extension or module can implement `AshInfra.Intent`:
+
+```elixir
+defmodule MyApp.SearchExtension do
+  use Spark.Dsl.Extension
+  @behaviour AshInfra.Intent
+
+  @impl true
+  def infra_intent(resource) do
+    provenance = AshInfra.Provenance.new(
+      resource: resource,
+      extension: __MODULE__,
+      reason: "full-text trigram search enabled"
+    )
+
+    [
+      AshInfra.Requirement.new(
+        :postgres,
+        :db,
+        %{extensions: [:pg_trgm], extension_sources: %{pg_trgm: [provenance]}},
+        [provenance]
+      )
+    ]
+  end
+end
+```
+
+Extensions added to an `Ash.Resource` are automatically discovered by `AshInfra.Spec.build/2`.
+
+## Development & Verification
+
+```bash
+mix compile --warnings-as-errors
+mix format --check-formatted
+mix test
+```
