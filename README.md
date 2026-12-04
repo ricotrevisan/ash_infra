@@ -25,6 +25,18 @@ AshInfra is **not** a Terraform/OpenTofu replacement and never stores or reconci
 
 ## Quick Start
 
+### Install with Igniter (Recommended)
+
+```bash
+mix igniter.install ash_infra
+```
+
+This automatically:
+- Imports `:ash_infra` in `.formatter.exs`
+- Discovers your configured `:ash_domains` (and `Ash.Domain` modules), PostgreSQL / Ecto repos, and `.env.schema`
+- Generates `lib/<app>/infra.ex` (`<AppModule>.Infra`) with `use AshInfra.Stack`
+- Configures `config :<app>, ash_infra_stacks: [<AppModule>.Infra]` so `mix ash_infra.inspect`, `check`, `emit`, and `local.env` work with zero extra flags
+
 ### 1. Declare Capability Usage on Ash Resources
 
 Resources only reference capability names as atoms (never referencing `MyApp.Infra`):
@@ -134,19 +146,23 @@ Missing Postgres extension :citext (required by MyApp.Accounts.User via AshInfra
 
 ## Mix CLI Commands
 
-Optionally set a default stack in config:
+If you installed via `mix igniter.install ash_infra`, your stack is already registered in `config/config.exs` and all commands auto-discover it without `--stack`:
 
 ```elixir
-config :ash_infra, default_stack: MyApp.Infra
+config :my_app, ash_infra_stacks: [MyApp.Infra]
+# (or: config :ash_infra, default_stack: MyApp.Infra)
 ```
 
 | Command | Purpose |
 | --- | --- |
-| `mix ash_infra.check --stack MyApp.Infra` | Verify resource↔stack contracts, `.env.schema` keys, and secret hygiene |
-| `mix ash_infra.inspect --stack MyApp.Infra` | Print a human-readable explainable report of all requirements and provenance |
-| `mix ash_infra.emit --stack MyApp.Infra` | Emit deterministic, zero-secret `ash_infra.json` |
-| `mix ash_infra.emit --stack MyApp.Infra --format opentofu --out infra/generated` | Emit zero-state OpenTofu `.tf` + `ash_infra.auto.tfvars.json` files |
-| `mix ash_infra.local.env --stack MyApp.Infra --namespace feat-billing` | Print collision-free shell `export` (or `--format dotenv`) vars for worktrees / CI |
+| `mix igniter.install ash_infra` | Install AshInfra, generate `<AppModule>.Infra`, and wire `config/config.exs` |
+| `mix ash_infra.check` | Verify resource↔stack contracts, `.env.schema` keys, and secret hygiene |
+| `mix ash_infra.inspect` | Print a human-readable explainable report of all requirements and provenance |
+| `mix ash_infra.emit` | Emit deterministic, zero-secret `ash_infra.json` |
+| `mix ash_infra.emit --format opentofu --out infra/generated` | Emit zero-state OpenTofu `.tf` + `ash_infra.auto.tfvars.json` files |
+| `mix ash_infra.local.env --namespace feat-billing` | Print collision-free shell `export` (or `--format dotenv`) vars for worktrees / CI |
+
+Pass `--stack MyApp.Infra` to any command to target a specific stack explicitly.
 
 ## Custom `AshInfra.Intent` Extensions
 

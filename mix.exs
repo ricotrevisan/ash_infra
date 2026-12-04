@@ -30,7 +30,8 @@ defmodule AshInfra.MixProject do
     [
       {:spark, "~> 2.2"},
       {:ash, "~> 3.4"},
-      {:jason, "~> 1.4"}
+      {:jason, "~> 1.4"},
+      {:igniter, "~> 0.6 or ~> 0.7 or ~> 0.8 or ~> 0.9", optional: true}
     ]
   end
 end

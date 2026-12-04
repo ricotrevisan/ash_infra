@@ -71,4 +71,59 @@ defmodule AshInfra.MixTasksTest do
     assert env_out =~ "export DATABASE_URL="
     assert env_out =~ "export ASH_INFRA_BUCKET_UPLOADS="
   end
+
+  test "mix ash_infra.* tasks automatically resolve configured ash_infra_stacks without --stack" do
+    orig_stacks = Application.get_env(:ash_infra, :ash_infra_stacks)
+    orig_default = Application.get_env(:ash_infra, :default_stack)
+
+    Application.delete_env(:ash_infra, :default_stack)
+    Application.put_env(:ash_infra, :ash_infra_stacks, [TestApp.Infra])
+
+    on_exit(fn ->
+      if orig_stacks do
+        Application.put_env(:ash_infra, :ash_infra_stacks, orig_stacks)
+      else
+        Application.delete_env(:ash_infra, :ash_infra_stacks)
+      end
+
+      if orig_default do
+        Application.put_env(:ash_infra, :default_stack, orig_default)
+      else
+        Application.delete_env(:ash_infra, :default_stack)
+      end
+    end)
+
+    tmp_dir = Path.join(System.tmp_dir!(), "ash_infra_auto_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp_dir)
+    on_exit(fn -> File.rm_rf!(tmp_dir) end)
+
+    check_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.check", [])
+      end)
+
+    assert check_out =~ "AshInfra check passed for TestApp.Infra"
+
+    inspect_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.inspect", [])
+      end)
+
+    assert inspect_out =~ "Stack:     TestApp.Infra"
+
+    json_path = Path.join(tmp_dir, "ash_infra.json")
+
+    capture_io(fn ->
+      Mix.Task.rerun("ash_infra.emit", ["--output", json_path])
+    end)
+
+    assert File.exists?(json_path)
+
+    env_out =
+      capture_io(fn ->
+        Mix.Task.rerun("ash_infra.local.env", ["--namespace", "wt-auto"])
+      end)
+
+    assert env_out =~ "export DATABASE_URL="
+  end
 end
