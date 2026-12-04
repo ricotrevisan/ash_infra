@@ -30,7 +30,7 @@ defmodule AshInfra.Email.CloudflareHTTPS do
           {:ok, Request.t()} | {:error, String.t()}
   def build_request(config, %Message{} = message, opts \\ []) do
     cfg = normalize(config)
-    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+    env_fetcher = resolve_env_fetcher(cfg, opts)
 
     with {:ok, resolved} <- resolve_runtime(cfg, env_fetcher) do
       from = message.from || resolved.from || "noreply@#{resolved.domain}"
@@ -69,9 +69,8 @@ defmodule AshInfra.Email.CloudflareHTTPS do
   @impl true
   def deliver(config, %Message{} = message) do
     cfg = normalize(config)
-    env_fetcher = Map.get(cfg, :env_fetcher, &System.get_env/1)
 
-    with {:ok, request} <- build_request(cfg, message, env_fetcher: env_fetcher) do
+    with {:ok, request} <- build_request(cfg, message) do
       case Map.get(cfg, :http_client) do
         fun when is_function(fun, 1) ->
           fun.(request)
@@ -88,7 +87,7 @@ defmodule AshInfra.Email.CloudflareHTTPS do
   @impl true
   def validate_config(config, opts) do
     cfg = normalize(config)
-    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+    env_fetcher = resolve_env_fetcher(cfg, opts)
 
     with {:ok, _} <- resolve_runtime(cfg, env_fetcher) do
       if is_function(Map.get(cfg, :http_client), 1) do
@@ -96,6 +95,13 @@ defmodule AshInfra.Email.CloudflareHTTPS do
       else
         {:error, "CloudflareHTTPS email adapter requires an :http_client function (arity 1)"}
       end
+    end
+  end
+
+  defp resolve_env_fetcher(cfg, opts) do
+    case Keyword.get(opts, :env_fetcher) || Map.get(cfg, :env_fetcher) do
+      fun when is_function(fun, 1) -> fun
+      _ -> &System.get_env/1
     end
   end
 

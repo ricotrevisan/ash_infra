@@ -115,9 +115,10 @@ stripe_key = AshInfra.secret!(MyApp.Infra, :stripe_secret_key)
 
 ### 4. Boot-Time Release Wiring & Preflight
 
-Configure `AshInfra.ConfigProvider` in your OTP release (`mix.exs`):
+Configure `AshInfra.ConfigProvider` in your OTP release (`mix.exs`) and wire the runtime HTTP transport for `CloudflareHTTPS` in `config/runtime.exs` (merged cleanly with `ConfigProvider` defaults):
 
 ```elixir
+# mix.exs
 releases: [
   my_app: [
     config_providers: [
@@ -128,6 +129,12 @@ releases: [
     ]
   ]
 ]
+
+# config/runtime.exs
+config :ash_infra, MyApp.Infra,
+  emails: %{
+    mail: {AshInfra.Email.CloudflareHTTPS, %{http_client: &MyApp.HTTP.send/1}}
+  }
 ```
 
 And run `AshInfra.preflight!/2` during application boot with a live probe against PostgreSQL's `pg_extension` catalog:

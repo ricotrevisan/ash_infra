@@ -9,8 +9,14 @@ defmodule AshInfra.SecretHygiene do
                     "password",
                     "token",
                     "api_key",
+                    "api_token",
+                    "access_token",
+                    "refresh_token",
+                    "auth_token",
+                    "bearer_token",
                     "secret_access_key",
-                    "private_key"
+                    "private_key",
+                    "authorization"
                   ])
 
   @doc """

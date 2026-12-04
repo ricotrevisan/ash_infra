@@ -128,6 +128,41 @@ defmodule AshInfra.ConfigProviderTest do
              stack_cfg[:emails][:mail]
   end
 
+  test "preserves nested config[:ash_infra][:stacks][stack] bindings and :secret_fetcher (S1)" do
+    custom_transport = fn _cfg, _op, _args -> :ok end
+    custom_http_client = fn _req -> {:ok, %{status: 200}} end
+    custom_secret_fetcher = fn _key -> "from_nested_vault" end
+
+    existing_config = [
+      ash_infra: [
+        stacks: %{
+          TestApp.Infra => [
+            secret_fetcher: custom_secret_fetcher,
+            buckets: %{uploads: %{transport: custom_transport}},
+            emails: %{mail: %{http_client: custom_http_client}}
+          ]
+        }
+      ]
+    ]
+
+    prod_env = %{
+      "ASH_INFRA_STAGE" => "prod",
+      "ASH_INFRA_BUCKET_UPLOADS" => "myapp-prod-uploads"
+    }
+
+    opts = ConfigProvider.init(stack: TestApp.Infra, env_fetcher: &Map.get(prod_env, &1))
+    merged = ConfigProvider.load(existing_config, opts)
+    stack_cfg = get_in(merged, [:ash_infra, TestApp.Infra])
+
+    assert stack_cfg[:secret_fetcher] == custom_secret_fetcher
+
+    assert {S3Config, %{bucket: "myapp-prod-uploads", transport: ^custom_transport}} =
+             stack_cfg[:buckets][:uploads]
+
+    assert {CloudflareHTTPS, %{domain: "mail.example.com", http_client: ^custom_http_client}} =
+             stack_cfg[:emails][:mail]
+  end
+
   test "rejects invalid stage values" do
     opts = ConfigProvider.init(stack: TestApp.Infra, stage: "bogus", env_fetcher: fn _ -> nil end)
 

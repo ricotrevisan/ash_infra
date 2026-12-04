@@ -61,11 +61,26 @@ defmodule AshInfra.ConfigProvider do
       Enum.map(stacks, fn stack_mod ->
         spec = Spec.build(stack_mod)
         defaults = build_stack_runtime_config(spec, stage, opts, env_fetcher)
-        existing = Keyword.get(existing_ash_infra, stack_mod)
-        {stack_mod, merge_stack_config(defaults, existing)}
+        nested = fetch_nested_stack_config(existing_ash_infra, stack_mod)
+        direct = Keyword.get(existing_ash_infra, stack_mod)
+
+        merged =
+          defaults
+          |> merge_stack_config(nested)
+          |> merge_stack_config(direct)
+
+        {stack_mod, merged}
       end)
 
     Config.Reader.merge(config, ash_infra: stack_entries)
+  end
+
+  defp fetch_nested_stack_config(existing_ash_infra, stack_mod) do
+    case Keyword.get(existing_ash_infra, :stacks) do
+      stacks when is_map(stacks) -> Map.get(stacks, stack_mod)
+      stacks when is_list(stacks) -> Keyword.get(stacks, stack_mod)
+      _ -> nil
+    end
   end
 
   defp merge_stack_config(defaults, nil), do: defaults

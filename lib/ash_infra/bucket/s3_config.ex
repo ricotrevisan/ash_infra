@@ -51,7 +51,7 @@ defmodule AshInfra.Bucket.S3Config do
   @spec resolve(map() | keyword(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def resolve(config, opts \\ []) do
     cfg = normalize(config)
-    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+    env_fetcher = resolve_env_fetcher(cfg, opts)
 
     bucket = fetch_value(cfg, :bucket, :bucket_env, nil, env_fetcher)
     endpoint = fetch_value(cfg, :endpoint, :endpoint_env, "S3_ENDPOINT", env_fetcher)
@@ -96,7 +96,7 @@ defmodule AshInfra.Bucket.S3Config do
   @impl true
   def validate_config(config, opts) do
     cfg = normalize(config)
-    env_fetcher = Keyword.get(opts, :env_fetcher, &System.get_env/1)
+    env_fetcher = resolve_env_fetcher(cfg, opts)
     require_credentials = Map.get(cfg, :require_credentials, false)
 
     with {:ok, resolved} <- resolve(cfg, env_fetcher: env_fetcher) do
@@ -112,6 +112,13 @@ defmodule AshInfra.Bucket.S3Config do
         true ->
           :ok
       end
+    end
+  end
+
+  defp resolve_env_fetcher(cfg, opts) do
+    case Keyword.get(opts, :env_fetcher) || Map.get(cfg, :env_fetcher) do
+      fun when is_function(fun, 1) -> fun
+      _ -> &System.get_env/1
     end
   end
 

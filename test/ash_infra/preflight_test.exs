@@ -166,4 +166,99 @@ defmodule AshInfra.PreflightTest do
     assert error.message =~ "HTTP status 503"
     assert error.message =~ "TestApp.Billing.Invoice"
   end
+
+  test "preflight catches and sanitizes ArgumentError raised inside db, bucket, and email probes (S8)" do
+    sentinel = "RAISED_PROBE_SECRET_445566"
+
+    env = %{
+      "DATABASE_URL" => "postgres://localhost/db",
+      "STRIPE_SECRET_KEY" => "sk_test_123"
+    }
+
+    error =
+      assert_raise PreflightError, fn ->
+        AshInfra.preflight!(TestApp.Infra,
+          env_fetcher: &Map.get(env, &1),
+          db_probe: fn _pg ->
+            raise ArgumentError, "bad db url postgres://u:#{sentinel}@host/db"
+          end,
+          bucket_probe: fn _req, _handle ->
+            raise ArgumentError, "bucket signing failed with #{sentinel}"
+          end,
+          email_probe: fn _req, _handle ->
+            raise ArgumentError, "Bearer #{sentinel}"
+          end
+        )
+      end
+
+    assert length(error.failures) == 3
+    assert Enum.sort(Enum.map(error.failures, & &1.kind)) == [:bucket, :email, :postgres]
+    refute error.message =~ sentinel
+
+    Enum.each(error.failures, fn failure ->
+      refute failure.message =~ sentinel
+      assert failure.message =~ "probe raised ArgumentError (details redacted)"
+    end)
+  end
+
+  test "preflight and CloudflareHTTPS.deliver/2 share identical adapter env lookup when stack uses custom :secret_fetcher (S11)" do
+    # Declared secrets come ONLY from the stack's :secret_fetcher
+    declared_secrets = %{
+      "DATABASE_URL" => "postgres://localhost/db",
+      "STRIPE_SECRET_KEY" => "sk_from_secret_fetcher"
+    }
+
+    # Adapter credentials live in adapter's :env_fetcher (or OS env), NOT in :secret_fetcher
+    adapter_env = %{
+      "CLOUDFLARE_ACCOUNT_ID" => "acct_adapter_env",
+      "CLOUDFLARE_API_TOKEN" => "tok_adapter_env",
+      "ASH_INFRA_BUCKET_UPLOADS" => "bucket_from_adapter_env",
+      "S3_ACCESS_KEY_ID" => "ak_adapter_env",
+      "S3_SECRET_ACCESS_KEY" => "sk_adapter_env"
+    }
+
+    test_pid = self()
+
+    http_client = fn req ->
+      send(test_pid, {:delivered, req})
+      {:ok, %{status: 200}}
+    end
+
+    Application.put_env(:ash_infra, TestApp.Infra,
+      stage: :prod,
+      secret_fetcher: &Map.get(declared_secrets, &1),
+      buckets: %{
+        uploads:
+          {AshInfra.Bucket.S3Config,
+           %{
+             bucket_env: "ASH_INFRA_BUCKET_UPLOADS",
+             require_credentials: true,
+             env_fetcher: &Map.get(adapter_env, &1)
+           }}
+      },
+      emails: %{
+        mail:
+          {AshInfra.Email.CloudflareHTTPS,
+           %{
+             domain: "mail.example.com",
+             http_client: http_client,
+             env_fetcher: &Map.get(adapter_env, &1)
+           }}
+      }
+    )
+
+    assert :ok = AshInfra.preflight!(TestApp.Infra)
+
+    email_handle = AshInfra.email(TestApp.Infra, :mail)
+
+    assert {:ok, %{status: 200}} =
+             AshInfra.Email.deliver(email_handle, %{
+               to: "user@example.com",
+               subject: "Parity",
+               text: "Works!"
+             })
+
+    assert_receive {:delivered, %AshInfra.Email.CloudflareHTTPS.Request{url: url}}
+    assert url =~ "/accounts/acct_adapter_env/email/sending/send"
+  end
 end

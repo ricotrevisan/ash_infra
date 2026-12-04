@@ -41,13 +41,13 @@ defmodule AshInfra.Preflight do
   @spec run(module(), keyword()) :: :ok | {:error, [Failure.t()]}
   def run(stack_module, opts \\ []) when is_atom(stack_module) do
     spec = Spec.build(stack_module, Keyword.take(opts, [:intents, :extra_resources]))
-    env_fetcher = resolve_env_fetcher(stack_module, opts)
+    validate_opts = Keyword.take(opts, [:env_fetcher])
 
     failures =
       check_secrets(stack_module, spec, opts) ++
-        check_buckets(stack_module, spec, env_fetcher, Keyword.get(opts, :bucket_probe)) ++
-        check_emails(stack_module, spec, env_fetcher, Keyword.get(opts, :email_probe)) ++
-        check_postgres(spec, env_fetcher, Keyword.get(opts, :db_probe))
+        check_buckets(stack_module, spec, validate_opts, Keyword.get(opts, :bucket_probe)) ++
+        check_emails(stack_module, spec, validate_opts, Keyword.get(opts, :email_probe)) ++
+        check_postgres(spec, Keyword.get(opts, :db_probe))
 
     case failures do
       [] -> :ok
@@ -97,65 +97,58 @@ defmodule AshInfra.Preflight do
     end)
   end
 
-  defp resolve_env_fetcher(stack_module, opts) do
-    case Keyword.get(opts, :env_fetcher) do
-      fun when is_function(fun, 1) ->
-        fun
-
-      _ ->
-        cfg = Runtime.stack_config(stack_module)
-
-        fetcher =
-          cond do
-            is_map(cfg) -> Map.get(cfg, :secret_fetcher) || Map.get(cfg, :env_fetcher)
-            is_list(cfg) -> Keyword.get(cfg, :secret_fetcher) || Keyword.get(cfg, :env_fetcher)
-            true -> nil
-          end
-
-        if is_function(fetcher, 1), do: fetcher, else: &System.get_env/1
-    end
-  end
-
-  defp check_buckets(stack_module, %Spec{buckets: buckets}, env_fetcher, bucket_probe) do
+  defp check_buckets(stack_module, %Spec{buckets: buckets}, validate_opts, bucket_probe) do
     Enum.flat_map(buckets, fn %Requirement{name: name, sources: sources} = req ->
-      try do
-        handle = Runtime.bucket(stack_module, name)
-
-        case Bucket.validate_config(handle.adapter, handle.config, env_fetcher: env_fetcher) do
-          {:error, reason} ->
-            [
-              %Failure{
-                kind: :bucket,
-                name: name,
-                sources: sources,
-                message:
-                  "Invalid runtime configuration for bucket #{inspect(name)}: #{reason}#{format_sources(sources)}"
-              }
-            ]
-
-          :ok ->
-            run_bucket_probe(bucket_probe, req, handle)
-        end
-      rescue
-        e in ArgumentError ->
+      case fetch_bucket_handle(stack_module, name) do
+        {:error, reason} ->
           [
             %Failure{
               kind: :bucket,
               name: name,
               sources: sources,
               message:
-                "Missing runtime binding for bucket #{inspect(name)}: #{Exception.message(e)}#{format_sources(sources)}"
+                "Missing runtime binding for bucket #{inspect(name)}: #{reason}#{format_sources(sources)}"
             }
           ]
+
+        {:ok, handle} ->
+          case Bucket.validate_config(handle.adapter, handle.config, validate_opts) do
+            {:error, reason} ->
+              [
+                %Failure{
+                  kind: :bucket,
+                  name: name,
+                  sources: sources,
+                  message:
+                    "Invalid runtime configuration for bucket #{inspect(name)}: #{reason}#{format_sources(sources)}"
+                }
+              ]
+
+            :ok ->
+              run_bucket_probe(bucket_probe, req, handle)
+          end
       end
     end)
+  end
+
+  defp fetch_bucket_handle(stack_module, name) do
+    {:ok, Runtime.bucket(stack_module, name)}
+  rescue
+    e in ArgumentError -> {:error, Exception.message(e)}
   end
 
   defp run_bucket_probe(nil, _req, _handle), do: []
 
   defp run_bucket_probe(probe, %Requirement{name: name, sources: sources} = req, handle)
        when is_function(probe, 2) do
-    case probe.(req, handle) do
+    result =
+      try do
+        probe.(req, handle)
+      rescue
+        e -> {:error, {:probe_exception, e.__struct__}}
+      end
+
+    case result do
       :ok ->
         []
 
@@ -172,46 +165,58 @@ defmodule AshInfra.Preflight do
     end
   end
 
-  defp check_emails(stack_module, %Spec{emails: emails}, env_fetcher, email_probe) do
+  defp check_emails(stack_module, %Spec{emails: emails}, validate_opts, email_probe) do
     Enum.flat_map(emails, fn %Requirement{name: name, sources: sources} = req ->
-      try do
-        handle = Runtime.email(stack_module, name)
-
-        case Email.validate_config(handle.adapter, handle.config, env_fetcher: env_fetcher) do
-          {:error, reason} ->
-            [
-              %Failure{
-                kind: :email,
-                name: name,
-                sources: sources,
-                message:
-                  "Invalid runtime configuration for email #{inspect(name)}: #{reason}#{format_sources(sources)}"
-              }
-            ]
-
-          :ok ->
-            run_email_probe(email_probe, req, handle)
-        end
-      rescue
-        e in ArgumentError ->
+      case fetch_email_handle(stack_module, name) do
+        {:error, reason} ->
           [
             %Failure{
               kind: :email,
               name: name,
               sources: sources,
               message:
-                "Missing runtime binding for email #{inspect(name)}: #{Exception.message(e)}#{format_sources(sources)}"
+                "Missing runtime binding for email #{inspect(name)}: #{reason}#{format_sources(sources)}"
             }
           ]
+
+        {:ok, handle} ->
+          case Email.validate_config(handle.adapter, handle.config, validate_opts) do
+            {:error, reason} ->
+              [
+                %Failure{
+                  kind: :email,
+                  name: name,
+                  sources: sources,
+                  message:
+                    "Invalid runtime configuration for email #{inspect(name)}: #{reason}#{format_sources(sources)}"
+                }
+              ]
+
+            :ok ->
+              run_email_probe(email_probe, req, handle)
+          end
       end
     end)
+  end
+
+  defp fetch_email_handle(stack_module, name) do
+    {:ok, Runtime.email(stack_module, name)}
+  rescue
+    e in ArgumentError -> {:error, Exception.message(e)}
   end
 
   defp run_email_probe(nil, _req, _handle), do: []
 
   defp run_email_probe(probe, %Requirement{name: name, sources: sources} = req, handle)
        when is_function(probe, 2) do
-    case probe.(req, handle) do
+    result =
+      try do
+        probe.(req, handle)
+      rescue
+        e -> {:error, {:probe_exception, e.__struct__}}
+      end
+
+    case result do
       :ok ->
         []
 
@@ -228,12 +233,18 @@ defmodule AshInfra.Preflight do
     end
   end
 
-  defp check_postgres(%Spec{postgres: postgres}, _env_fetcher, nil) when is_list(postgres), do: []
+  defp check_postgres(%Spec{postgres: postgres}, nil) when is_list(postgres), do: []
 
-  defp check_postgres(%Spec{postgres: postgres}, _env_fetcher, db_probe)
-       when is_function(db_probe, 1) do
+  defp check_postgres(%Spec{postgres: postgres}, db_probe) when is_function(db_probe, 1) do
     Enum.flat_map(postgres, fn %Requirement{name: name, attributes: attrs, sources: sources} = req ->
-      case db_probe.(req) do
+      result =
+        try do
+          db_probe.(req)
+        rescue
+          e -> {:error, {:probe_exception, e.__struct__}}
+        end
+
+      case result do
         :ok ->
           []
 
@@ -303,6 +314,9 @@ defmodule AshInfra.Preflight do
   ]
 
   defp format_reason(atom) when atom in @safe_probe_atoms, do: Atom.to_string(atom)
+
+  defp format_reason({:probe_exception, mod}) when is_atom(mod),
+    do: "probe raised #{inspect(mod)} (details redacted)"
 
   defp format_reason({:http_status, status}) when is_integer(status),
     do: "HTTP status #{status}"
