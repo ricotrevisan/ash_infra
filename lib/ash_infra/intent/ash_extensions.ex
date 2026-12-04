@@ -109,7 +109,7 @@ defmodule AshInfra.Intent.AshExtensions do
           {ext,
            [
              Provenance.new(
-               resource: resource,
+               resource: repo,
                extension: data_layer,
                reason: "repo #{inspect(repo)} declares installed extension #{inspect(ext)}"
              )

@@ -131,4 +131,123 @@ defmodule AshInfra.SpecAndIntentTest do
     # Explicitly targeted requirement (`database: :db`) stays on :db
     assert db_pg.attributes.extensions == [:pg_trgm]
   end
+
+  test "deduplicates repo-level installed_extensions provenance across many resources and condenses inspect output" do
+    code = """
+    defmodule AshInfra.SharedRepo do
+      def installed_extensions, do: ["citext", "uuid-ossp", "ash-functions"]
+    end
+
+    defmodule AshInfra.FakePostgres.DataLayer do
+      use Spark.Dsl.Extension, transformers: [], sections: []
+      @behaviour Ash.DataLayer
+
+      def can?(_, _), do: false
+      def resource_to_query(r, d), do: Ash.DataLayer.Simple.resource_to_query(r, d)
+      def run_query(q, r), do: Ash.DataLayer.Simple.run_query(q, r)
+    end
+
+    defmodule AshInfra.FakePostgres.DataLayer.Info do
+      def repo(_resource), do: AshInfra.SharedRepo
+    end
+
+    defmodule AshInfra.ManyResDomain do
+      use Ash.Domain, validate_config_inclusion?: false
+
+      resources do
+        resource AshInfra.ManyRes1
+        resource AshInfra.ManyRes2
+        resource AshInfra.ManyRes3
+        resource AshInfra.ManyRes4
+        resource AshInfra.ManyRes5
+        resource AshInfra.ManyRes6
+        resource AshInfra.ManyRes7
+      end
+    end
+
+    defmodule AshInfra.ManyRes1 do
+      use Ash.Resource,
+        domain: AshInfra.ManyResDomain,
+        data_layer: AshInfra.FakePostgres.DataLayer
+
+      attributes do
+        uuid_primary_key :id
+        attribute :email, :ci_string, public?: true
+      end
+    end
+    """
+
+    extra_resources =
+      Enum.map_join(2..7, "\n", fn n ->
+        """
+        defmodule AshInfra.ManyRes#{n} do
+          use Ash.Resource,
+            domain: AshInfra.ManyResDomain,
+            data_layer: AshInfra.FakePostgres.DataLayer
+
+          attributes do
+            uuid_primary_key :id
+          end
+        end
+        """
+      end)
+
+    stack_code = """
+    defmodule AshInfra.ManyResStack do
+      use AshInfra.Stack
+
+      app :web do
+        domains [AshInfra.ManyResDomain]
+      end
+
+      postgres :db do
+        version "16"
+      end
+    end
+    """
+
+    Code.compile_string(code <> extra_resources <> stack_code)
+
+    spec = AshInfra.spec(AshInfra.ManyResStack)
+
+    # Repo-level extension provenance appears ONCE per extension (attributed to SharedRepo, not repeated 7x)
+    uuid_sources = Spec.explain_postgres_extension(spec, :db, :"uuid-ossp")
+
+    assert [
+             %Provenance{
+               resource: AshInfra.SharedRepo,
+               extension: AshInfra.FakePostgres.DataLayer,
+               reason: "repo AshInfra.SharedRepo declares installed extension :\"uuid-ossp\""
+             }
+           ] = uuid_sources
+
+    # :citext has ONE repo-level entry PLUS ONE resource-specific entry for ManyRes1's :email :ci_string
+    citext_sources = Spec.explain_postgres_extension(spec, :db, :citext)
+    assert length(citext_sources) == 2
+
+    assert Enum.any?(citext_sources, fn %Provenance{} = p ->
+             p.resource == AshInfra.SharedRepo and p.extension == AshInfra.FakePostgres.DataLayer
+           end)
+
+    assert Enum.any?(citext_sources, fn %Provenance{} = p ->
+             p.resource == AshInfra.ManyRes1 and p.extension == AshInfra.Intent.AshExtensions
+           end)
+
+    # Full per-resource provenance stays intact in Spec (1 stack + 7 data layer + 1 CiString = 9 sources)
+    pg = Spec.get(spec, :postgres, :db)
+
+    data_layer_sources =
+      Enum.filter(pg.sources, &(&1.extension == AshInfra.FakePostgres.DataLayer))
+
+    assert length(data_layer_sources) == 7
+
+    # AshInfra.Inspect condenses >5 identical resource provenance lines cleanly
+    report = AshInfra.Inspect.format(spec)
+
+    assert report =~
+             "AshInfra.ManyRes1, AshInfra.ManyRes2, AshInfra.ManyRes3, and 4 more resources via AshInfra.FakePostgres.DataLayer (uses AshInfra.FakePostgres.DataLayer)"
+
+    assert report =~
+             ~s[ext :"uuid-ossp" <- AshInfra.SharedRepo via AshInfra.FakePostgres.DataLayer (repo AshInfra.SharedRepo declares installed extension :"uuid-ossp")]
+  end
 end

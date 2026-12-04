@@ -54,7 +54,8 @@ defmodule AshInfra.Inspect do
 
         sources_lines =
           req.sources
-          |> Enum.map(fn source -> "      <- #{Provenance.format(source)}" end)
+          |> format_sources_condensed()
+          |> Enum.map(fn line -> "      <- #{line}" end)
 
         ext_lines = format_postgres_ext_provenance(req)
 
@@ -63,6 +64,41 @@ defmodule AshInfra.Inspect do
       end)
 
     "#{title}:\n#{body}"
+  end
+
+  @condense_threshold 5
+  @condense_sample_size 3
+
+  defp format_sources_condensed(sources) do
+    {resource_only, other} =
+      Enum.split_with(sources, fn %Provenance{resource: r, stack: s} ->
+        not is_nil(r) and is_nil(s)
+      end)
+
+    grouped_resource_lines =
+      resource_only
+      |> Enum.group_by(fn %Provenance{extension: ext, reason: reason} -> {ext, reason} end)
+      |> Enum.sort_by(fn {{ext, reason}, _list} -> {inspect(ext), reason || ""} end)
+      |> Enum.flat_map(fn
+        {{_ext, _reason}, list} when length(list) <= @condense_threshold ->
+          Enum.map(list, &Provenance.format/1)
+
+        {{ext, reason}, list} ->
+          sorted = Enum.sort_by(list, &Provenance.sort_key/1)
+
+          sample =
+            sorted
+            |> Enum.take(@condense_sample_size)
+            |> Enum.map_join(", ", &inspect(&1.resource))
+
+          rest = length(sorted) - @condense_sample_size
+          via = if ext, do: " via #{inspect(ext)}", else: ""
+          reason_str = if is_binary(reason) and reason != "", do: " (#{reason})", else: ""
+          ["#{sample}, and #{rest} more resources#{via}#{reason_str}"]
+      end)
+
+    other_lines = Enum.map(other, &Provenance.format/1)
+    other_lines ++ grouped_resource_lines
   end
 
   defp format_attrs(:postgres, attrs) do
@@ -117,7 +153,7 @@ defmodule AshInfra.Inspect do
     ext_sources
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.map(fn {ext, sources} ->
-      "      ext #{inspect(ext)} <- #{Enum.map_join(sources, "; ", &Provenance.format/1)}"
+      "      ext #{inspect(ext)} <- #{Enum.join(format_sources_condensed(sources), "; ")}"
     end)
   end
 
