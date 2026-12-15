@@ -193,8 +193,9 @@ preflight = "warn"
 
 Before building, deployer compares required environment names with its configured
 `env_files` and lists PostgreSQL requirements. This is advisory: it does not check
-Compose overrides or connect to the database. Use `AshInfra.preflight!/2` with a
-live probe in the app to verify the runtime environment.
+Compose overrides. Deployer only checks PostgreSQL if the operator configures a
+`postgres_service`. Use `AshInfra.preflight!/2` with a live probe in the app to
+verify the runtime environment.
 
 ## Custom `AshInfra.Intent` Extensions
 
