@@ -72,6 +72,26 @@ defmodule AshInfra.MixTasksTest do
     assert env_out =~ "export ASH_INFRA_BUCKET_UPLOADS="
   end
 
+  @tag :tmp_dir
+  test "emit --check compares the pinned JSON without changing it", %{tmp_dir: dir} do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "contract.json")
+    args = ["--stack", "TestApp.Infra", "--output", path, "--check"]
+    check = fn -> Mix.Task.rerun("ash_infra.emit", args) end
+
+    assert_raise Mix.Error, ~r/missing/, check
+    refute File.exists?(path)
+    File.write!(path, "stale")
+    assert_raise Mix.Error, ~r/stale/, check
+    assert File.read!(path) == "stale"
+    :ok = AshInfra.Manifest.write(TestApp.Infra, path)
+    assert capture_io(check) =~ "up to date"
+
+    assert_raise Mix.Error, ~r/only supports JSON/, fn ->
+      Mix.Task.rerun("ash_infra.emit", args ++ ["--format", "opentofu"])
+    end
+  end
+
   test "mix ash_infra.* tasks automatically resolve configured ash_infra_stacks without --stack" do
     orig_stacks = Application.get_env(:ash_infra, :ash_infra_stacks)
     orig_default = Application.get_env(:ash_infra, :default_stack)

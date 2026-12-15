@@ -8,6 +8,7 @@ defmodule Mix.Tasks.AshInfra.Emit do
   ## Usage
 
       mix ash_infra.emit --stack MyApp.Infra
+      mix ash_infra.emit --check  # compare the JSON on disk without writing
       mix ash_infra.emit --stack MyApp.Infra --output path/to/ash_infra.json
       mix ash_infra.emit --stack MyApp.Infra --format opentofu --out infra/generated
   """
@@ -24,7 +25,7 @@ defmodule Mix.Tasks.AshInfra.Emit do
 
     {opts, _rest, invalid} =
       OptionParser.parse(args,
-        strict: [stack: :string, format: :string, output: :string, out: :string]
+        strict: [stack: :string, format: :string, output: :string, out: :string, check: :boolean]
       )
 
     if invalid != [] do
@@ -37,10 +38,23 @@ defmodule Mix.Tasks.AshInfra.Emit do
     case format do
       "json" ->
         output = Keyword.get(opts, :output) || Keyword.get(opts, :out) || "ash_infra.json"
-        :ok = Manifest.write(stack, output)
-        Mix.shell().info("Wrote AshInfra manifest to #{output}")
+
+        if opts[:check] do
+          unless File.read(output) == {:ok, Manifest.to_json(stack)} do
+            Mix.raise(
+              "Manifest #{output} is missing, unreadable or stale. Run mix ash_infra.emit with the same options except --check."
+            )
+          end
+
+          Mix.shell().info("AshInfra manifest #{output} is up to date.")
+        else
+          :ok = Manifest.write(stack, output)
+          Mix.shell().info("Wrote AshInfra manifest to #{output}")
+        end
 
       "opentofu" ->
+        if opts[:check], do: Mix.raise("--check only supports JSON manifests")
+
         out_dir = Keyword.get(opts, :out) || Keyword.get(opts, :output) || "infra/generated"
         {:ok, paths} = OpenTofu.write(stack, out_dir)
 
