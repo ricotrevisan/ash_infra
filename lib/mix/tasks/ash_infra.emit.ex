@@ -8,6 +8,7 @@ defmodule Mix.Tasks.AshInfra.Emit do
   ## Usage
 
       mix ash_infra.emit --stack MyApp.Infra
+      mix ash_infra.emit --migrations priv/repo/migrations
       mix ash_infra.emit --check  # compare the JSON on disk without writing
       mix ash_infra.emit --stack MyApp.Infra --output path/to/ash_infra.json
       mix ash_infra.emit --stack MyApp.Infra --format opentofu --out infra/generated
@@ -25,7 +26,14 @@ defmodule Mix.Tasks.AshInfra.Emit do
 
     {opts, _rest, invalid} =
       OptionParser.parse(args,
-        strict: [stack: :string, format: :string, output: :string, out: :string, check: :boolean]
+        strict: [
+          stack: :string,
+          format: :string,
+          output: :string,
+          out: :string,
+          check: :boolean,
+          migrations: :string
+        ]
       )
 
     if invalid != [] do
@@ -39,8 +47,10 @@ defmodule Mix.Tasks.AshInfra.Emit do
       "json" ->
         output = Keyword.get(opts, :output) || Keyword.get(opts, :out) || "ash_infra.json"
 
+        manifest_opts = Keyword.take(opts, [:migrations])
+
         if opts[:check] do
-          unless File.read(output) == {:ok, Manifest.to_json(stack)} do
+          unless File.read(output) == {:ok, Manifest.to_json(stack, manifest_opts)} do
             Mix.raise(
               "Manifest #{output} is missing, unreadable or stale. Run mix ash_infra.emit with the same options except --check."
             )
@@ -48,11 +58,12 @@ defmodule Mix.Tasks.AshInfra.Emit do
 
           Mix.shell().info("AshInfra manifest #{output} is up to date.")
         else
-          :ok = Manifest.write(stack, output)
+          :ok = Manifest.write(stack, output, manifest_opts)
           Mix.shell().info("Wrote AshInfra manifest to #{output}")
         end
 
       "opentofu" ->
+        if opts[:migrations], do: Mix.raise("--migrations only supports JSON manifests")
         if opts[:check], do: Mix.raise("--check only supports JSON manifests")
 
         out_dir = Keyword.get(opts, :out) || Keyword.get(opts, :output) || "infra/generated"

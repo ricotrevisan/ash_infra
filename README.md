@@ -177,6 +177,15 @@ config :my_app, ash_infra_stacks: [MyApp.Infra]
 
 Pass `--stack MyApp.Infra` to any command to target a specific stack explicitly.
 
+## Ecto migration inventory
+
+For one Postgres database, add `--migrations priv/repo/migrations` to both
+`mix ash_infra.emit` and `mix ash_infra.emit --check`. This adds a sorted
+`metadata.migrations` map of Ecto filenames to SHA-256 digests. Only a flat
+folder of regular files and unique positive versions is supported. Scripts
+are never evaluated. This describes the source tree; only the deployment
+host can determine which versions are pending or authorize a backup.
+
 ## Using the manifest with deployer
 
 Run `mix ash_infra.emit` and commit `ash_infra.json` at the application repository root.
