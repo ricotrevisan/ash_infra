@@ -171,10 +171,31 @@ config :my_app, ash_infra_stacks: [MyApp.Infra]
 | `mix ash_infra.check` | Verify resource↔stack contracts, `.env.schema` keys, and secret hygiene |
 | `mix ash_infra.inspect` | Print a human-readable explainable report of all requirements and provenance |
 | `mix ash_infra.emit` | Emit deterministic, zero-secret `ash_infra.json` |
+| `mix ash_infra.emit --check` | Fail if the JSON manifest is missing or stale, without rewriting it |
 | `mix ash_infra.emit --format opentofu --out infra/generated` | Emit zero-state OpenTofu `.tf` + `ash_infra.auto.tfvars.json` files |
 | `mix ash_infra.local.env --namespace feat-billing [--port 4040]` | Print isolated shell `export` (or `--format dotenv`) vars with deterministic default port for worktrees / CI |
 
 Pass `--stack MyApp.Infra` to any command to target a specific stack explicitly.
+
+## Using the manifest with deployer
+
+Run `mix ash_infra.emit` and commit `ash_infra.json` at the application repository root.
+In CI, run `mix ash_infra.check` to verify the stack and `mix ash_infra.emit --check`
+to compare the committed file with a fresh export. Neither requires production credentials.
+
+For the Rust deployer, add this to the application's `[[apps]]` entry:
+
+```toml
+[apps.infrastructure]
+manifest = "ash_infra.json"
+preflight = "warn"
+```
+
+Before building, deployer compares required environment names with its configured
+`env_files` and lists PostgreSQL requirements. This is advisory: it does not check
+Compose overrides. Deployer only checks PostgreSQL if the operator configures a
+`postgres_service`. Use `AshInfra.preflight!/2` with a live probe in the app to
+verify the runtime environment.
 
 ## Custom `AshInfra.Intent` Extensions
 
