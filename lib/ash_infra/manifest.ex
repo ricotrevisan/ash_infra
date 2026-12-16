@@ -21,8 +21,20 @@ defmodule AshInfra.Manifest do
     stack_module |> Spec.build(opts) |> from_spec(opts)
   end
 
-  def from_spec(%Spec{} = spec, _opts) do
+  def from_spec(%Spec{} = spec, opts) do
     :ok = SecretHygiene.assert_clean!(spec)
+
+    metadata =
+      case Keyword.get(opts, :migrations) do
+        nil ->
+          spec.metadata
+
+        dir ->
+          unless length(spec.postgres) == 1,
+            do: raise(ArgumentError, "migration export requires exactly one Postgres database")
+
+          Map.put(spec.metadata, :migrations, AshInfra.Migrations.inventory!(dir))
+      end
 
     ordered([
       {"app", atom_to_string_or_nil(spec.app)},
@@ -31,7 +43,7 @@ defmodule AshInfra.Manifest do
       {"domains", Enum.map(spec.domains, &inspect/1)},
       {"emails", Enum.map(spec.emails, &requirement_to_ordered/1)},
       {"http", Enum.map(spec.http, &requirement_to_ordered/1)},
-      {"metadata", map_to_ordered(spec.metadata)},
+      {"metadata", map_to_ordered(metadata)},
       {"postgres", Enum.map(spec.postgres, &requirement_to_ordered/1)},
       {"resources", Enum.map(spec.resources, &inspect/1)},
       {"schema_version", spec.schema_version},
